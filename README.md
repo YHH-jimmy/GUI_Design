@@ -22,7 +22,25 @@ cd tum_bag_gui
 ./install_dependencies.sh
 ```
 
-安裝器建立使用 `--system-site-packages` 的 `.venv`，讓虛擬環境沿用 ROS2 apt 提供的 `rclpy`、`rosbag2_py` 與 `cv_bridge`。啟動器會停用 user-site packages，避免使用者層 NumPy 與 ROS2 OpenCV ABI 衝突；不會以 pip 安裝 ROS modules。
+`install_dependencies.sh` 負責完整 bootstrap，不要求事先安裝 ROS2。它會確認 Ubuntu
+22.04/WSL 22.04 與 CPU 架構、取得 `sudo` 權限、在需要時設定官方 ROS2 apt
+repository、安裝 ROS2 Humble/rosbag/cv_bridge/colcon/GUI system packages、建立
+使用 `--system-site-packages` 的 `.venv`、安裝 Python requirements、執行
+`colcon build --packages-select tum_bag_gui --symlink-install`，最後驗證所有 import、
+CLI 與 launcher。
+
+安裝器可重複執行。純檢查或略過 workspace build：
+
+```bash
+./install_dependencies.sh --check
+./install_dependencies.sh --skip-build
+./install_dependencies.sh --help
+```
+
+`.venv` 會沿用 ROS2 apt 提供的 `rclpy`、`rosbag2_py` 與 `cv_bridge`。啟動器會停用
+user-site packages，避免使用者層 NumPy 與 ROS2 OpenCV ABI 衝突；ROS modules
+只由 apt 安裝，不會由 pip 安裝。若沒有 `DISPLAY`/`WAYLAND_DISPLAY`，安裝仍可完成，
+但最後會清楚標示 GUI 實際啟動尚未驗證。
 
 也可由 workspace 建置：
 
