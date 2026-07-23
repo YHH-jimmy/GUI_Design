@@ -1,3 +1,244 @@
-# GUI_Design
+# TUM + ROS2 Bag 影像同步比較 GUI
 
-TUM Bag GUI development repository.
+這是一套獨立桌面研究工具，以 ROS2 bag 中選定影像 topic 的時間為播放主軸，同步比較 GT 與 Estimation TUM 軌跡。V1 顯示影像、XY 軌跡、已播放歷史、當前位置、時間差、平移誤差與累積統計。
+
+## 支援環境
+
+- Ubuntu 22.04 或 WSL2 Ubuntu 22.04 + WSLg
+- ROS2 Humble、sqlite3 rosbag
+- `sensor_msgs/msg/Image`、`sensor_msgs/msg/CompressedImage`，以及 TSV 映射的自製 image type
+- Python 3.10、PySide6、pyqtgraph、PyOpenGL、NumPy、OpenCV、PyYAML
+
+## 安裝
+
+將此 package 放入 ROS2 workspace：
+
+```bash
+mkdir -p ~/ros2_ws/src
+cd ~/ros2_ws/src
+git clone --branch tum_bag_gui_v1 \
+  https://github.com/YHH-jimmy/GUI_Design.git tum_bag_gui
+cd tum_bag_gui
+./install_dependencies.sh
+```
+
+安裝器建立使用 `--system-site-packages` 的 `.venv`，讓虛擬環境沿用 ROS2 apt 提供的 `rclpy`、`rosbag2_py` 與 `cv_bridge`。啟動器會停用 user-site packages，避免使用者層 NumPy 與 ROS2 OpenCV ABI 衝突；不會以 pip 安裝 ROS modules。
+
+也可由 workspace 建置：
+
+```bash
+cd ~/ros2_ws
+source /opt/ros/humble/setup.bash
+colcon build --packages-select tum_bag_gui
+```
+
+## 啟動
+
+```bash
+cd ~/ros2_ws/src/tum_bag_gui
+./run_tum_bag_gui.sh --check
+./run_tum_bag_gui.sh
+```
+
+指定資料：
+
+```bash
+./run_tum_bag_gui.sh \
+  --gt /mnt/d/data/door_02_gt_tum.txt \
+  --est /mnt/d/result/A_baseline/estimated.tum \
+  --bag /mnt/d/data/door_02_ros2_humble_v5 \
+  --image-topic /camera/color/image_raw \
+  --custom-image-types ./config/custom_image_types.tsv \
+  --sync-mode auto \
+  --alignment se3 \
+  --trajectory-view xyz \
+  --max-time-diff 0.05 \
+  --preload-limit-mb 512 \
+  --decoded-cache-limit-mb 512 \
+  --playback-mode speed \
+  --playback-rate 5 \
+  --frame-policy realtime-skip \
+  --preview-scale full
+```
+
+所有 CLI 參數皆可省略，會開啟空白 GUI。`--session session.yaml` 可載入工作階段；完整參數請執行 `./run_tum_bag_gui.sh --help`。
+
+## Performance Profiler
+
+Profiler 完全選用；一般啟動不建立 profiler、不呼叫 profiling clock，也不產生 performance 檔案：
+
+```bash
+./run_tum_bag_gui.sh
+```
+
+完整 profiling 使用：
+
+```bash
+./run_tum_bag_gui.sh --profile
+# 等同：
+./run_tum_bag_gui.sh --profile-level detailed
+```
+
+只需要五類操作的總耗時彙整時可使用：
+
+```bash
+./run_tum_bag_gui.sh --profile-level basic
+```
+
+Profiler 涵蓋 image topic scan、frame index、image decode、TUM parse 與 Synchronizer construction。
+每次 detailed frame-index load 完成後會立即在 console 顯示 frames、total、average、median、P95、
+min、max、population std 與 throughput，並輸出：
+
+```text
+logs/performance/performance_YYYYMMDD_HHMMSS.json
+logs/performance/performance_YYYYMMDD_HHMMSS_build_frame_index_001.csv
+```
+
+同一 GUI session 再次載入 bag/topic 時，CSV run number 依序增加。basic 不產生逐幀 CSV。
+JSON/CSV 的 C++ 相容格式與統計定義請參考
+[`docs/performance_profile_format.md`](docs/performance_profile_format.md)；正式 schema 是
+[`config/performance_profile.schema.json`](config/performance_profile.schema.json)。
+
+後續 Windows/Linux 原生支援、ROS-independent `rosbags` backend 與 portable
+`images.bin`/`images.idx` cache 的分階段方向，記錄於
+[`docs/roadmap.md`](docs/roadmap.md)。目前仍以完成及穩定 WSL2/WSLg 版本為優先，
+跨平台工作待核心功能與介面穩定後再開始。
+
+Windows PowerShell 可透過 WSLg 啟動：
+
+```powershell
+wsl -d Ubuntu-22.04 bash -lc "cd ~/ros2_ws/src/tum_bag_gui && ./run_tum_bag_gui.sh"
+```
+
+## 輸入與同步
+
+TUM 每行格式：
+
+```text
+timestamp tx ty tz qx qy qz qw
+```
+
+parser 會略過空行與 `#` 註解，驗證欄位、有限浮點數、重複 timestamp，最後依 timestamp 排序。幾乎全部 quaternion 都是 `[0, 0, 0, 1]` 時標示為 position-only；V1 不計算 rotation error。
+
+影像時間優先採用有效 message header stamp，否則使用 bag record timestamp。所有來源先正規化到共同模式，再套用 GT、EST、Image offset：
+
+- `absolute`：保留原始時間。
+- `relative`：各來源減去自己的第一筆時間。
+- `auto`：所有已載入來源的 absolute 時間區間有共同重疊時使用 absolute，否則使用 relative。
+
+association 只使用正規化並加上 offset 後的時間，以 `numpy.searchsorted` 尋找最近 pose；時間差超過 `max_time_diff` 就顯示 `NO MATCH`。offset 改動後會立即重新計算。
+
+## 自製 ROS2 Image Type
+
+GUI 的 `Custom type TSV` 可選擇一份欄位映射表；預設範本是
+[`config/custom_image_types.tsv`](config/custom_image_types.tsv)。每列代表一個 ROS2 message type，欄位路徑可使用點號讀取巢狀 message，例如 `image.data` 或 `camera.header.stamp`。
+
+| 欄位 | 用途 |
+|---|---|
+| `message_type` | 完整 type，例如 `my_camera_msgs/msg/GrayFrame` |
+| `payload_kind` | `raw` 或 `compressed` |
+| `data_field` | raw bytes 或 JPEG/PNG bytes 的欄位路徑 |
+| `encoding_field` | raw encoding 欄位；也可留空改用 `fixed_encoding` |
+| `width_field`, `height_field` | raw 影像尺寸欄位 |
+| `step_field` | 可選的每列 byte 數，留空時依寬度與 encoding 計算 |
+| `bigendian_field` | 可選，供 16-bit raw 影像使用 |
+| `timestamp_field` | 可選；ROS Time 或數值時間戳，留空則使用 bag timestamp |
+| `timestamp_unit` | 數值時間戳的 `sec`、`ms`、`us` 或 `ns`；ROS Time 留空 |
+| `fixed_encoding` | 固定 raw encoding，例如 `mono8` 或 `16UC1` |
+
+raw 範例：
+
+```tsv
+message_type	payload_kind	data_field	encoding_field	width_field	height_field	step_field	bigendian_field	timestamp_field	timestamp_unit	fixed_encoding
+my_camera_msgs/msg/GrayFrame	raw	image.data		image.width	image.height	image.step	image.is_bigendian	header.stamp		mono8
+```
+
+compressed 範例：
+
+```tsv
+message_type	payload_kind	data_field	encoding_field	width_field	height_field	step_field	bigendian_field	timestamp_field	timestamp_unit	fixed_encoding
+my_camera_msgs/msg/JpegFrame	compressed	jpeg_data						capture_time_ns	ns	
+```
+
+自製 `.msg` 所屬 package 必須先由 ROS2 workspace 建置並 source，使 `rosidl_runtime_py` 能取得該 message class。TSV 負責描述欄位，不會嘗試從 CDR bytes 猜測未知的 message schema。修改 TSV 後重新按 `Scan`，符合映射的自製 topic 就會出現在 Image topic 選單。
+
+raw 解碼支援 `bgr8`、`rgb8`、`mono8`、`bgra8`、`rgba8`、`16UC1` 與 `mono16`；compressed bytes 支援 OpenCV 可解碼的 JPEG/PNG 等格式。灰階影像會轉為三通道顯示，保留原始亮度。
+
+Alignment 選項：
+
+- `none`：保留原始座標。
+- `origin`：只將 EST 第一個位置平移至 GT 第一個位置。
+- `se3`：等效 EVO `evo_ape ... -a` 的 Umeyama 對齊；使用 timestamp-associated poses 估算單一 3D 旋轉與平移，scale 固定為 1。
+
+`se3` 至少需要 3 組有效且非退化的 GT/EST 配對。配對不足或軌跡共線時會顯示明確錯誤，不會自動改用其他 alignment。
+
+## 軌跡視圖
+
+軌跡面板的 View 選單支援：
+
+- `XY`：水平 X、垂直 Y。
+- `XZ`：水平 X、垂直 Z。
+- `YZ`：水平 Y、垂直 Z。
+- `XYZ`：可旋轉、平移與縮放的 OpenGL 3D 視圖。
+
+所有視圖都包含完整 GT/EST、已播放 history、當前位置、起終點與 error line。切換視圖不會重建軌跡圖層，session 也會保存目前 view。
+
+## 記憶體與 Seek
+
+frame metadata、serialized payload cache、decoded image cache 分開管理，不會預先解碼全部影像。serialized preload 與 decoded LRU 預設各自限制為 512 MB，可分別以 `--preload-limit-mb` 與 `--decoded-cache-limit-mb` 調整。
+
+Playback 區顯示 `Source FPS`、`Target FPS` 與 `Actual FPS`。Source 依影像 timestamp 的中位 frame interval 計算；Actual 使用最近兩秒真正顯示到畫面的更新率。播放模式包括：
+
+- `Speed x`：輸入 0.01–1000 倍；`Realtime skip` 落後時跳到目前時間應顯示的 frame，`Every frame` 則保證逐幀顯示。
+- `FPS limit`：輸入 1–1000 FPS，固定顯示上限並依序播放每幀。
+- `Max`：不加入人為等待，以目前 I/O、解碼與 GUI 能力播放。
+
+Preview 可選 Full、1/2、1/4。完整預載模式使用三個 worker 和最多六個 bounded decode jobs，預取後續約兩秒；streaming mode 僅使用單 worker 順序前進。切換 preview 會清除 decoded cache，不會混用不同解析度。
+
+選擇 image topic 並按下 Load 後，GUI 會顯示建立 frame index 的進度，包括已讀幀數、metadata 預估總幀數、百分比與累積 serialized payload MB。舊版 bag 若未提供 topic message count，進度條會改為不確定模式，但幀數與 MB 仍持續更新。
+
+掃描或建立 frame index 時，其他輸入、同步、軌跡與播放控制會鎖定，只保留進度、Cancel 與視窗關閉；成功、失敗或取消後都會恢復。frame index 與 streaming reader 使用 ROS2 `StorageFilter` 只傳遞選定 topic。
+
+- selected topic 總 payload 未超限：serialized data 完整預載，可任意 seek。
+- 超過限制：清空預載 payload，切換 `Streaming / limited seek`，只提供播放、下一張、回到第一張與 loop；上一張、最後一張與 timeline seek 停用。
+
+Streaming mode 只依 `rosbag2_py.SequentialReader` 向前讀取；回到第一張會重新開啟 reader，不宣稱具有資料庫隨機存取能力。decoded cache 以 byte 數限制並使用 LRU 回收，任何單張超過限制的影像都不會加入快取。
+
+## Session
+
+File 選單可開啟、儲存或另存 YAML session。內容包含輸入路徑、image topic、自製 type TSV、同步模式、三組 offset、alignment、播放模式、倍速/FPS、frame policy、preview scale、loop、`max_time_diff` 與兩組 cache limit。新增欄位維持 version 1 optional，相容既有 session。session 中任何檔案不存在時，GUI 會顯示具體路徑。
+
+## 測試
+
+```bash
+cd ~/ros2_ws/src/tum_bag_gui
+bash -n run_tum_bag_gui.sh
+bash -n install_dependencies.sh
+python3 -m compileall tum_bag_gui
+python3 -m pytest -q
+./run_tum_bag_gui.sh --check
+```
+
+## 常見問題
+
+- `No module named rosbag2_py`：先 source ROS2 Humble，或使用正式啟動器。
+- `No module named cv_bridge`：安裝 `ros-humble-cv-bridge`，不要以 pip 安裝未知版本。
+- `Could not connect to display`：確認 WSLg 已啟用，且 `DISPLAY` 或 `WAYLAND_DISPLAY` 存在。
+- `Qt xcb plugin error`：優先更新 WSLg；確認未混用 Windows Qt 與 WSL Python。
+- `Bag has no image topics`：標準 type 可直接使用；自製 type 請在 TSV 新增映射並重新 Scan。
+- `TUM timestamps do not overlap`：使用 auto/relative，或調整三組 offset。
+- `All poses are NO MATCH`：檢查 sync mode、offset 與 `max_time_diff`。
+- `Image encoding is unsupported`：V1 支援 bgr8、rgb8、mono8、bgra8、rgba8、16UC1、mono16。
+- `WSL GUI does not open`：從 Windows 執行 `wsl --update` 後重啟 WSL，再執行 `--check`。
+
+## 已知限制
+
+V1 顯示單一相機 topic 與 XY/XZ/YZ/XYZ 軌跡，只計算 translation error，支援 none、origin 與固定尺度的 EVO-style SE(3) alignment。沒有點雲、Sim(3) scale correction、rotation error、影片匯出、ROS topic 發布或 RViz plugin。大型 topic 的任意 seek 刻意停用以避免 OOM。
+
+## 專案結構
+
+- `tum_bag_gui/tum`：TUM parser、trajectory、association、alignment
+- `tum_bag_gui/bag`：topic 掃描、metadata index、bounded cache、image decoder
+- `tum_bag_gui/core`：時間正規化、同步、誤差、播放與 session
+- `tum_bag_gui/gui`：PySide6 panels 與主視窗
+- `tests`：純資料層與 ROS message 解碼測試

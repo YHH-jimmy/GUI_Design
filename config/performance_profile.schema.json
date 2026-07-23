@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tum-bag-gui.local/schemas/performance-profile-v1.json",
+  "title": "TUM Bag GUI Performance Profile",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "profile_level",
+    "clock",
+    "started_at",
+    "ended_at",
+    "operations",
+    "build_frame_index_runs"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "profile_level": {"enum": ["basic", "detailed"]},
+    "clock": {"type": "string", "minLength": 1},
+    "started_at": {"type": "string", "format": "date-time"},
+    "ended_at": {"type": ["string", "null"], "format": "date-time"},
+    "operations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scan_image_topics",
+        "build_frame_source",
+        "decode_image",
+        "parse_tum_file",
+        "synchronizer_construction"
+      ],
+      "properties": {
+        "scan_image_topics": {"$ref": "#/$defs/operationStats"},
+        "build_frame_source": {"$ref": "#/$defs/operationStats"},
+        "decode_image": {"$ref": "#/$defs/operationStats"},
+        "parse_tum_file": {"$ref": "#/$defs/operationStats"},
+        "synchronizer_construction": {"$ref": "#/$defs/operationStats"}
+      }
+    },
+    "build_frame_index_runs": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/buildRun"}
+    }
+  },
+  "$defs": {
+    "nullableNumber": {"type": ["number", "null"]},
+    "durationStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "total_ms",
+        "average_ms",
+        "median_ms",
+        "p95_ms",
+        "min_ms",
+        "max_ms",
+        "std_ms"
+      ],
+      "properties": {
+        "count": {"type": "integer", "minimum": 0},
+        "total_ms": {"type": "number", "minimum": 0},
+        "average_ms": {"$ref": "#/$defs/nullableNumber"},
+        "median_ms": {"$ref": "#/$defs/nullableNumber"},
+        "p95_ms": {"$ref": "#/$defs/nullableNumber"},
+        "min_ms": {"$ref": "#/$defs/nullableNumber"},
+        "max_ms": {"$ref": "#/$defs/nullableNumber"},
+        "std_ms": {"$ref": "#/$defs/nullableNumber"}
+      }
+    },
+    "operationStats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total_ms",
+        "average_ms",
+        "median_ms",
+        "p95_ms",
+        "min_ms",
+        "max_ms",
+        "std_ms",
+        "calls",
+        "successes",
+        "failures",
+        "last_error"
+      ],
+      "properties": {
+        "total_ms": {"type": "number", "minimum": 0},
+        "average_ms": {"$ref": "#/$defs/nullableNumber"},
+        "median_ms": {"$ref": "#/$defs/nullableNumber"},
+        "p95_ms": {"$ref": "#/$defs/nullableNumber"},
+        "min_ms": {"$ref": "#/$defs/nullableNumber"},
+        "max_ms": {"$ref": "#/$defs/nullableNumber"},
+        "std_ms": {"$ref": "#/$defs/nullableNumber"},
+        "calls": {"type": "integer", "minimum": 0},
+        "successes": {"type": "integer", "minimum": 0},
+        "failures": {"type": "integer", "minimum": 0},
+        "last_error": {"type": ["string", "null"]}
+      }
+    },
+    "buildRun": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "status",
+        "bag_path",
+        "topic",
+        "frame_count",
+        "total_elapsed_ms",
+        "throughput_fps",
+        "frame_statistics_ms",
+        "csv_file",
+        "error"
+      ],
+      "properties": {
+        "run_id": {"type": "integer", "minimum": 1},
+        "status": {"enum": ["success", "error"]},
+        "bag_path": {"type": "string"},
+        "topic": {"type": "string"},
+        "frame_count": {"type": "integer", "minimum": 0},
+        "total_elapsed_ms": {"type": "number", "minimum": 0},
+        "throughput_fps": {"$ref": "#/$defs/nullableNumber"},
+        "frame_statistics_ms": {"$ref": "#/$defs/durationStats"},
+        "csv_file": {"type": ["string", "null"]},
+        "error": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

@@ -1,0 +1,61 @@
+# TUM Bag GUI Future Roadmap
+
+## Current Priority
+
+目前以 Ubuntu 22.04、ROS2 Humble 與 WSL2/WSLg 版本為主要開發環境。先完成並穩定影像播放、TUM 同步、EVO alignment、軌跡比較、session、profiler、自製 image type 與大型 Bag 記憶體控制。
+
+跨平台原生版本尚未進入實作；待 WSL 版主要功能、操作流程、設定格式與測試介面穩定後再開始，避免同時維護兩套仍持續變動的平台行為。
+
+## Cross-Platform Direction
+
+目標是在 Windows 與 Linux 原生執行 GUI，不要求主機安裝完整 ROS2。現有 ROS2 backend 保留作為相容模式，新增平台無關的 Bag backend interface。
+
+預定 backend：
+
+- `RosbagsBackend`：預設跨平台 reader，以純 Python 讀取 sqlite3/MCAP、CDR 與標準 ROS2 image messages。
+- `Ros2Backend`：保留 `rosbag2_py`、`rclpy` 與 `cv_bridge`，支援既有 ROS workspace 和特殊 message package。
+- `PortableCacheBackend`：讀取 GUI 專用 cache，提供最快的重開與真正 frame seek。
+
+GUI、TUM parser、同步、association、alignment、播放、cache 與 profiler 不直接 import ROS；ROS 相依集中在 backend。
+
+## Planned Phases
+
+1. **Backend boundary**
+   - 在現有 WSL package 內定義語言中立的 topic、frame metadata、payload、progress、cancel 與錯誤介面。
+   - 先讓現有 `Ros2Backend` 通過相同 contract tests，不改變 GUI 行為。
+
+2. **ROS-independent reader**
+   - 加入 `RosbagsBackend`，支援標準 Raw Image、CompressedImage 與 topic filtering。
+   - 自製 type 由 TSV 指向 `.msg`/IDL definition，在執行時註冊，不依賴已 source 的 ROS workspace。
+   - 遇到不支援的 serialization 或 type 時提供明確訊息，允許改用 `Ros2Backend`。
+
+3. **Portable high-speed cache**
+   - 第一次讀 Bag 時可選擇建立 `images.bin` 與 `images.idx`，連續保存原始 JPEG/PNG payload、offset、size、timestamp、topic/type 與來源識別資訊。
+   - 使用 memory mapping 實作跨平台任意 frame seek，不重新壓縮影像。
+   - cache 具有 format version、完整性檢查、來源 Bag 變更偵測，可刪除並重建。
+
+4. **Native Windows/Linux distribution**
+   - 提供 PowerShell 與 Linux launcher、平台路徑處理及依賴檢查。
+   - 建立 Windows/Linux CI，執行相同 backend、session、decode 與 GUI smoke tests。
+   - OpenGL texture renderer 維持 optional，無可用 context 時退回 QPixmap renderer。
+
+5. **Optional format evolution**
+   - 評估將大型或長期保存資料轉成 MCAP，以利用其 schema 與索引能力。
+   - Docker ROS2 backend 僅作特殊相容方案，不作為原生 GUI 的必要條件。
+
+## Start Criteria
+
+開始跨平台實作前，WSL 版需達成：
+
+- 核心 GUI 工作流程與 session schema 穩定。
+- Bag、同步、alignment、播放與 profiler regression tests 持續通過。
+- 至少一組 Raw、一組 CompressedImage 與一組自製 type 真實資料完成驗收。
+- 大型 Bag 的 RAM、取消、錯誤恢復與效能行為已有可重現基準。
+
+## Acceptance Targets
+
+- Windows 與 Linux 使用相同 session、TSV、portable cache 與 profiler 格式。
+- 標準 Image/CompressedImage 不需安裝 ROS2 即可讀取。
+- 自製 type 可由 message definition 載入；特殊情況仍可切回 ROS2 backend。
+- portable cache 支援完整 seek，讀取結果與原 Bag timestamp/payload 一致。
+- 未啟用 OpenGL、portable cache 或 ROS2 backend 時，不影響其他正常路徑。

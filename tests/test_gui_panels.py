@@ -1,0 +1,218 @@
+import os
+from types import SimpleNamespace
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import numpy as np
+from PySide6.QtWidgets import QApplication
+
+from tum_bag_gui.gui.control_panel import ControlPanel
+from tum_bag_gui.gui.image_panel import ImagePanel
+from tum_bag_gui.gui.main_window import MainWindow
+from tum_bag_gui.gui.timeline_panel import TimelinePanel
+from tum_bag_gui.gui.trajectory_panel import TrajectoryPanel
+from tum_bag_gui.bag.frame_index import DecodedFrameCache
+
+
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+def test_streaming_mode_disables_random_seek_controls():
+    application = app()
+    panel = TimelinePanel()
+    panel.set_frame_count(10, full_seek=False)
+    assert panel.first_button.isEnabled()
+    assert panel.next_button.isEnabled()
+    assert not panel.previous_button.isEnabled()
+    assert not panel.last_button.isEnabled()
+    assert not panel.slider.isEnabled()
+    assert panel.mode_label.text() == "Streaming / limited seek"
+
+
+
+def test_timeline_displays_source_and_actual_fps():
+    application = app()
+    panel = TimelinePanel()
+    panel.set_fps(29.97, 27.456, target_fps=59.94)
+    assert panel.source_fps_label.text() == "Source FPS: 30.0"
+    assert panel.target_fps_label.text() == "Target FPS: 59.9"
+    assert panel.actual_fps_label.text() == "Actual FPS: 27.5"
+    panel.set_fps(None, 0.0, target_is_max=True)
+    assert panel.source_fps_label.text() == "Source FPS: N/A"
+    assert panel.target_fps_label.text() == "Target FPS: Max"
+    assert panel.actual_fps_label.text() == "Actual FPS: 0.0"
+
+
+def test_timeline_supports_custom_speed_fps_max_and_preview():
+    application = app()
+    panel = TimelinePanel()
+    panel.rate.setValue(12.5)
+    assert panel.rate.value() == 12.5
+    panel.playback_mode.setCurrentIndex(panel.playback_mode.findData("fps"))
+    assert panel.fps_limit.isVisibleTo(panel)
+    assert not panel.rate.isVisibleTo(panel)
+    panel.playback_mode.setCurrentIndex(panel.playback_mode.findData("max"))
+    assert not panel.rate.isVisibleTo(panel)
+    assert not panel.fps_limit.isVisibleTo(panel)
+    panel.preview_scale.setCurrentIndex(panel.preview_scale.findData("quarter"))
+    assert panel.preview_scale_value() == "quarter"
+
+
+def test_trajectory_items_are_updated_in_place():
+    application = app()
+    panel = TrajectoryPanel()
+    full_item = panel.full_gt_item
+    points = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 0.0]])
+    panel.set_full_trajectories(points, points + 1.0)
+    panel.set_frame(points[:1], points[:1] + 1.0, points[0], points[0] + 1.0)
+    assert panel.full_gt_item is full_item
+    x_data, y_data = panel.full_gt_item.getData()
+    np.testing.assert_allclose(x_data, [0.0, 1.0])
+    np.testing.assert_allclose(y_data, [0.0, 2.0])
+
+
+def test_trajectory_projection_views_map_expected_axes():
+    application = app()
+    panel = TrajectoryPanel()
+    points = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    panel.set_full_trajectories(points, points + 1.0)
+
+    expected = {
+        "xy": ([1.0, 4.0], [2.0, 5.0], "X", "Y"),
+        "xz": ([1.0, 4.0], [3.0, 6.0], "X", "Z"),
+        "yz": ([2.0, 5.0], [3.0, 6.0], "Y", "Z"),
+    }
+    for view, (horizontal, vertical, horizontal_label, vertical_label) in expected.items():
+        panel.set_view(view)
+        x_data, y_data = panel.full_gt_item.getData()
+        np.testing.assert_allclose(x_data, horizontal)
+        np.testing.assert_allclose(y_data, vertical)
+        assert panel.plot.getAxis("bottom").labelText == horizontal_label
+        assert panel.plot.getAxis("left").labelText == vertical_label
+
+
+def test_xyz_view_updates_existing_3d_layers():
+    application = app()
+    panel = TrajectoryPanel()
+    points = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    full_item = panel.full_gt_3d
+    history_item = panel.gt_history_3d
+    panel.set_view("xyz")
+    panel.set_full_trajectories(points, points + 1.0)
+    panel.set_frame(points, points + 1.0, points[-1], points[-1] + 1.0)
+
+    assert panel.view_stack.currentWidget() is panel.gl_plot
+    assert panel.full_gt_3d is full_item
+    assert panel.gt_history_3d is history_item
+    np.testing.assert_allclose(panel.full_gt_3d.pos, points)
+    np.testing.assert_allclose(panel.gt_history_3d.pos, points)
+    np.testing.assert_allclose(panel.error_3d.pos, [points[-1], points[-1] + 1.0])
+
+
+def test_image_panel_accepts_bgr_frame():
+    application = app()
+    panel = ImagePanel()
+    panel.resize(320, 240)
+    panel.set_image(np.zeros((48, 64, 3), dtype=np.uint8))
+    assert panel._source_image is not None
+    assert panel._source_image.width() == 64
+    assert panel._source_image.height() == 48
+    assert panel._source_image.format() == panel._source_image.Format.Format_BGR888
+
+
+def test_bag_progress_displays_frames_percent_and_payload_size():
+    application = app()
+    panel = ControlPanel()
+    panel.begin_bag_progress()
+    assert not panel.bag_progress.isHidden()
+    assert not panel.scan_button.isEnabled()
+    assert not panel.load_topic_button.isEnabled()
+    assert not panel.sync_mode.isEnabled()
+    assert not panel.bag_browse_button.isEnabled()
+    assert panel.cancel_bag_button.isEnabled()
+
+    panel.update_bag_progress(25, 100, 10 * 1024 * 1024)
+    assert panel.bag_progress.maximum() == 100
+    assert panel.bag_progress.value() == 25
+    assert "25 / 100 (25.0%)" in panel.bag_progress.format()
+    assert "10.0 MB" in panel.bag_progress.format()
+
+    panel.finish_bag_progress(100, 40 * 1024 * 1024)
+    assert panel.scan_button.isEnabled()
+    assert panel.load_topic_button.isEnabled()
+    assert panel.sync_mode.isEnabled()
+    assert "100 frames" in panel.bag_progress.format()
+
+
+def test_control_panel_exposes_custom_type_tsv_path():
+    application = app()
+    panel = ControlPanel()
+    panel.custom_types_path.setText("camera_types.tsv")
+    assert panel.custom_types_path.text() == "camera_types.tsv"
+
+
+def main_window_args():
+    return SimpleNamespace(
+        session=None,
+        sync_mode="auto",
+        alignment="none",
+        max_time_diff=0.05,
+        preload_limit_mb=512,
+        decoded_cache_limit_mb=512,
+        custom_image_types=None,
+        trajectory_view="xy",
+        playback_mode="speed",
+        playback_rate=1.0,
+        playback_fps=60.0,
+        frame_policy="realtime-skip",
+        preview_scale="full",
+        gt=None,
+        est=None,
+        bag=None,
+        image_topic=None,
+    )
+
+
+def test_main_window_locks_all_actions_during_bag_loading():
+    application = app()
+    window = MainWindow(main_window_args())
+    window._set_bag_busy(True)
+    assert not window.controls.bag_path.isEnabled()
+    assert not window.controls.sync_mode.isEnabled()
+    assert not window.timeline.isEnabled()
+    assert not window.trajectory_panel.isEnabled()
+    assert not window.open_session_action.isEnabled()
+    assert not window.about_action.isEnabled()
+    assert window.exit_action.isEnabled()
+    window._set_bag_busy(False)
+    assert window.controls.bag_path.isEnabled()
+    assert window.timeline.isEnabled()
+    assert window.open_session_action.isEnabled()
+    window.close()
+
+
+def test_decode_queue_is_bounded_and_prioritizes_current_frame(monkeypatch):
+    application = app()
+    window = MainWindow(main_window_args())
+
+    class FakeSource:
+        full_seek_available = True
+        records = [SimpleNamespace() for _ in range(20)]
+
+        def __len__(self):
+            return len(self.records)
+
+    window.frame_source = FakeSource()
+    window.decoded_cache = DecodedFrameCache(max_bytes=1024)
+    monkeypatch.setattr(window, "_pump_decode_queue", lambda: None)
+    for index in range(10):
+        window._queue_decode(index, priority=1)
+    assert len(window._decode_pending) == 6
+    assert len(window._decode_queue) == 6
+
+    window._queue_decode(10, priority=0)
+    assert len(window._decode_pending) == 6
+    assert 10 in window._decode_pending
+    assert window._decode_queue[0] == (0, 10)
+    window.close()

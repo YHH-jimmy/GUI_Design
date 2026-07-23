@@ -1,0 +1,4 @@
+message_type	payload_kind	data_field	encoding_field	width_field	height_field	step_field	bigendian_field	timestamp_field	timestamp_unit	fixed_encoding
+# Copy and uncomment an example, then replace the type and field paths with your .msg definition.
+# my_camera_msgs/msg/GrayFrame	raw	image.data		image.width	image.height	image.step	image.is_bigendian	header.stamp		mono8
+# my_camera_msgs/msg/JpegFrame	compressed	jpeg_data						capture_time_ns	ns	
