@@ -4,14 +4,16 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from tum_bag_gui.gui.control_panel import ControlPanel
+from tum_bag_gui.gui.dataset_dialog import DatasetManagerDialog
 from tum_bag_gui.gui.image_panel import ImagePanel
 from tum_bag_gui.gui.main_window import MainWindow
 from tum_bag_gui.gui.timeline_panel import TimelinePanel
 from tum_bag_gui.gui.trajectory_panel import TrajectoryPanel
 from tum_bag_gui.bag.frame_index import DecodedFrameCache
+from tum_bag_gui.core.dataset_registry import DatasetRegistry
 
 
 def app():
@@ -152,6 +154,35 @@ def test_control_panel_exposes_custom_type_tsv_path():
     assert panel.custom_types_path.text() == "camera_types.tsv"
 
 
+def test_control_panel_lists_and_locks_dataset_roots(tmp_path):
+    application = app()
+    registry = DatasetRegistry(tmp_path / "datasets.yaml")
+    first = registry.add(tmp_path / "first", "First")
+    second = registry.add(tmp_path / "second", "Second")
+    registry.set_default(second.path)
+    panel = ControlPanel()
+    panel.set_datasets(registry.ordered_entries(), second.path)
+    assert panel.current_dataset_path() == second.path
+    assert "Second" in panel.dataset.currentText()
+    panel.set_bag_loading(True)
+    assert not panel.dataset.isEnabled()
+    assert not panel.dataset_add_button.isEnabled()
+    assert not panel.dataset_manage_button.isEnabled()
+    panel.set_bag_loading(False)
+    assert panel.dataset.isEnabled()
+    assert panel.dataset_add_button.isEnabled()
+
+
+def test_dataset_manager_dialog_displays_missing_paths(tmp_path):
+    application = app()
+    registry = DatasetRegistry(tmp_path / "datasets.yaml")
+    registry.add(tmp_path / "missing", "Missing dataset")
+    dialog = DatasetManagerDialog(registry)
+    assert dialog.table.rowCount() == 1
+    assert "[Missing]" in dialog.table.item(0, 1).text()
+    dialog.close()
+
+
 def main_window_args():
     return SimpleNamespace(
         session=None,
@@ -189,6 +220,63 @@ def test_main_window_locks_all_actions_during_bag_loading():
     assert window.controls.bag_path.isEnabled()
     assert window.timeline.isEnabled()
     assert window.open_session_action.isEnabled()
+    window.close()
+
+
+def test_main_window_selects_default_dataset_and_clears_gt_bag_only(tmp_path):
+    application = app()
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    registry = DatasetRegistry(tmp_path / "datasets.yaml")
+    registry.add(first, "First")
+    registry.add(second, "Second")
+    registry.set_default(first)
+    registry.save()
+
+    window = MainWindow(main_window_args(), dataset_registry=registry)
+    assert window.controls.current_dataset_path() == str(first.resolve())
+    window.controls.gt_path.setText(str(first / "gt.tum"))
+    window.controls.est_path.setText("/results/estimate.tum")
+    window.controls.bag_path.setText(str(first / "bag"))
+
+    window._dataset_changed(str(second.resolve()))
+    assert window.controls.current_dataset_path() == str(second.resolve())
+    assert window.controls.gt_path.text() == ""
+    assert window.controls.bag_path.text() == ""
+    assert window.controls.est_path.text() == "/results/estimate.tum"
+    window.close()
+
+
+def test_gt_and_bag_browsers_start_from_selected_dataset(
+    tmp_path,
+    monkeypatch,
+):
+    application = app()
+    dataset_root = tmp_path / "dataset"
+    dataset_root.mkdir()
+    registry = DatasetRegistry(tmp_path / "datasets.yaml")
+    registry.add(dataset_root, "Dataset")
+    registry.save()
+    window = MainWindow(main_window_args(), dataset_registry=registry)
+    initial_directories = []
+
+    def fake_open_file(parent, title, directory, file_filter):
+        initial_directories.append(("gt", directory))
+        return "", ""
+
+    def fake_open_directory(parent, title, directory):
+        initial_directories.append(("bag", directory))
+        return ""
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", fake_open_file)
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", fake_open_directory)
+    window._browse_tum("gt")
+    window._browse_bag()
+
+    expected = str(dataset_root.resolve())
+    assert initial_directories == [("gt", expected), ("bag", expected)]
     window.close()
 
 

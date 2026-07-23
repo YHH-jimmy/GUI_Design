@@ -31,6 +31,10 @@ class MetricsPanel(QGroupBox):
         row.addLayout(left, 1)
         row.addLayout(right, 1)
 
+    def clear(self) -> None:
+        for label in self.labels.values():
+            label.setText("N/A")
+
     @staticmethod
     def _position(value) -> str:
         return "N/A" if value is None else f"[{value[0]:.3f}, {value[1]:.3f}, {value[2]:.3f}] m"

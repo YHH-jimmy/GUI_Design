@@ -47,6 +47,9 @@ class ImagePanel(QWidget):
         self.label.setPixmap(QPixmap())
         self.label.setText(message)
 
+    def clear(self) -> None:
+        self.show_error("No image loaded")
+
     def _refresh_pixmap(self) -> None:
         if self._source_pixmap is None:
             return

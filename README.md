@@ -128,6 +128,26 @@ Windows PowerShell 可透過 WSLg 啟動：
 wsl -d Ubuntu-22.04 bash -lc "cd ~/ros2_ws/src/tum_bag_gui && ./run_tum_bag_gui.sh"
 ```
 
+## Dataset 根目錄
+
+Inputs 區最上方的 Dataset 下拉選單管理常用資料根目錄。第一次使用資料夾按鈕新增
+root；可將目前項目設為預設，或在管理視窗中新增、重新命名、變更位置、開啟及移除
+紀錄。移除只影響清單，不會刪除任何實體資料。
+
+程式啟動時選取預設 Dataset。GT 與 ROS2 Bag 的 Browse 對話框都從目前 Dataset
+root 開啟，但不掃描、不依檔名配對，也不自動選擇任何檔案。切換 Dataset 會清除
+目前 GT 與 Bag 的輸入和載入狀態，保留 Estimation；已有載入資料時會先確認，Bag
+掃描或建立索引期間則停用 Dataset 控制。
+
+清單是本機設定，不寫入 session 或 Git repository：
+
+```text
+~/.config/tum_bag_gui/datasets.yaml
+```
+
+遵循 `XDG_CONFIG_HOME`，也可用 `TUM_BAG_GUI_DATASET_CONFIG` 指定其他設定檔位置。
+不存在的 root 會標記為 `Missing`，使用者可在管理視窗修正路徑。
+
 ## 輸入與同步
 
 TUM 每行格式：

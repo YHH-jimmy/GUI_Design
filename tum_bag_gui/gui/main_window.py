@@ -29,6 +29,7 @@ from tum_bag_gui.bag.custom_types import (
 from tum_bag_gui.bag.frame_index import DecodedFrameCache
 from tum_bag_gui.bag.image_decoder import decode_image
 from tum_bag_gui.bag.topic_scanner import scan_image_topics
+from tum_bag_gui.core.dataset_registry import DatasetRegistry
 from tum_bag_gui.core.fps_tracker import PlaybackFpsTracker, estimate_source_fps
 from tum_bag_gui.core.playback_controller import (
     monotonic_playback_times,
@@ -42,6 +43,7 @@ from tum_bag_gui.tum.trajectory import TumTrajectory
 from tum_bag_gui.tum.tum_parser import parse_tum_file
 
 from .control_panel import ControlPanel
+from .dataset_dialog import DatasetManagerDialog
 from .image_panel import ImagePanel
 from .metrics_panel import MetricsPanel
 from .timeline_panel import TimelinePanel
@@ -83,7 +85,13 @@ class FunctionWorker(QRunnable):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, args, parent=None, profiler: "PerformanceProfiler | None" = None):
+    def __init__(
+        self,
+        args,
+        parent=None,
+        profiler: "PerformanceProfiler | None" = None,
+        dataset_registry: DatasetRegistry | None = None,
+    ):
         super().__init__(parent)
         self.args = args
         self.profiler = profiler
@@ -101,12 +109,25 @@ class MainWindow(QMainWindow):
         self._source_fps: float | None = None
         self._fps_tracker = PlaybackFpsTracker()
         self._session_path: Path | None = None
+        self.dataset_registry = dataset_registry or DatasetRegistry()
+        self._dataset_registry_error: str | None = None
+        try:
+            self.dataset_registry.load()
+        except Exception as exc:
+            self.dataset_registry.entries = []
+            self._dataset_registry_error = str(exc)
+            LOGGER.error("Unable to load dataset registry: %s", exc)
+        default_dataset = self.dataset_registry.default_entry()
+        self._selected_dataset_path = (
+            None if default_dataset is None else default_dataset.path
+        )
         self._pending_topic: str | None = None
         self._workers: set[FunctionWorker] = set()
         self._bag_busy = False
         self._closing = False
         self._bag_generation = 0
         self._bag_cancel_event: Event | None = None
+        self._tum_generation = 0
         self._decode_generation = 0
         self._decode_queue: list[tuple[int, int]] = []
         self._decode_pending: set[int] = set()
@@ -123,6 +144,7 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._advance_playback)
 
         self.controls = ControlPanel()
+        self._refresh_dataset_controls()
         default_types = default_custom_types_path()
         if default_types is not None:
             self.controls.custom_types_path.setText(str(default_types))
@@ -144,6 +166,8 @@ class MainWindow(QMainWindow):
         self._create_menus()
         self._connect_signals()
         self.statusBar().showMessage("Ready")
+        if self._dataset_registry_error:
+            QTimer.singleShot(0, self._show_dataset_registry_error)
         QTimer.singleShot(0, self._load_initial_inputs)
 
     def _create_menus(self) -> None:
@@ -163,6 +187,12 @@ class MainWindow(QMainWindow):
         self.about_action = help_menu.addAction("About", self._show_about)
 
     def _connect_signals(self) -> None:
+        self.controls.datasetChanged.connect(self._dataset_changed)
+        self.controls.datasetAddRequested.connect(self._add_dataset)
+        self.controls.datasetSetDefaultRequested.connect(
+            self._set_default_dataset
+        )
+        self.controls.datasetManageRequested.connect(self._manage_datasets)
         self.controls.gtBrowseRequested.connect(lambda: self._browse_tum("gt"))
         self.controls.estimationBrowseRequested.connect(lambda: self._browse_tum("estimation"))
         self.controls.bagBrowseRequested.connect(self._browse_bag)
@@ -288,8 +318,191 @@ class MainWindow(QMainWindow):
         if clear_cache and self.decoded_cache is not None:
             self.decoded_cache.clear()
 
+    def _show_dataset_registry_error(self) -> None:
+        QMessageBox.warning(
+            self,
+            "Unable to load dataset roots",
+            f"{self._dataset_registry_error}\n\n"
+            f"Config: {self.dataset_registry.config_path}",
+        )
+
+    def _save_dataset_registry(self) -> bool:
+        try:
+            self.dataset_registry.save()
+        except Exception as exc:
+            QMessageBox.critical(self, "Unable to save dataset roots", str(exc))
+            return False
+        return True
+
+    def _refresh_dataset_controls(
+        self,
+        selected_path: str | None = None,
+    ) -> None:
+        selected = (
+            selected_path
+            if selected_path is not None
+            else self._selected_dataset_path
+        )
+        if selected is None:
+            default_entry = self.dataset_registry.default_entry()
+            selected = None if default_entry is None else default_entry.path
+        self.controls.set_datasets(
+            self.dataset_registry.ordered_entries(),
+            selected,
+        )
+        self._selected_dataset_path = self.controls.current_dataset_path()
+
+    def _dataset_browse_root(self) -> str:
+        path = self.controls.current_dataset_path()
+        if path and Path(path).is_dir():
+            return path
+        if path:
+            self.statusBar().showMessage(
+                f"Dataset directory is missing: {path}"
+            )
+        return str(Path.home())
+
+    @staticmethod
+    def _existing_file_parent(value: str) -> str:
+        if value:
+            path = Path(value).expanduser()
+            if path.is_file():
+                return str(path.parent)
+            if path.parent.is_dir():
+                return str(path.parent)
+        return str(Path.home())
+
+    def _add_dataset(self) -> None:
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "Add dataset root",
+            self._dataset_browse_root(),
+        )
+        if not path:
+            return
+        try:
+            entry = self.dataset_registry.add(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Unable to add dataset", str(exc))
+            return
+        if not self._save_dataset_registry():
+            return
+        previous = self._selected_dataset_path
+        self.controls.set_datasets(
+            self.dataset_registry.ordered_entries(),
+            previous,
+        )
+        self.controls.select_dataset_path(previous)
+        self._selected_dataset_path = previous
+        self._dataset_changed(entry.path)
+
+    def _set_default_dataset(self) -> None:
+        path = self.controls.current_dataset_path()
+        if path is None:
+            return
+        try:
+            self.dataset_registry.set_default(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Unable to set default dataset", str(exc))
+            return
+        if self._save_dataset_registry():
+            self._refresh_dataset_controls(path)
+            self.statusBar().showMessage(f"Default dataset: {path}")
+
+    def _manage_datasets(self) -> None:
+        previous = self._selected_dataset_path
+        dialog = DatasetManagerDialog(self.dataset_registry, self)
+        dialog.exec()
+        selected = (
+            previous
+            if previous and self.dataset_registry.get(previous) is not None
+            else None
+        )
+        if selected is None:
+            default_entry = self.dataset_registry.default_entry()
+            selected = None if default_entry is None else default_entry.path
+        self._refresh_dataset_controls(selected)
+        if selected != previous:
+            self._selected_dataset_path = selected
+            self._clear_dataset_sources()
+
+    def _dataset_changed(self, path: str) -> None:
+        if path == self._selected_dataset_path:
+            try:
+                self.dataset_registry.touch(path)
+                self._save_dataset_registry()
+            except Exception:
+                pass
+            return
+        if self._bag_busy:
+            self.controls.select_dataset_path(self._selected_dataset_path)
+            return
+        if self.gt is not None or self.frame_source is not None or self._playing:
+            answer = QMessageBox.question(
+                self,
+                "Change dataset",
+                "Changing the dataset clears the loaded GT and ROS2 Bag.\n"
+                "The Estimation trajectory will be kept.\n\nContinue?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self.controls.select_dataset_path(
+                    self._selected_dataset_path
+                )
+                return
+        previous = self._selected_dataset_path
+        try:
+            self.dataset_registry.touch(path)
+        except Exception as exc:
+            QMessageBox.critical(self, "Unable to select dataset", str(exc))
+            self.controls.select_dataset_path(previous)
+            return
+        if not self._save_dataset_registry():
+            self.controls.select_dataset_path(previous)
+            return
+        self._selected_dataset_path = path
+        self.controls.select_dataset_path(path)
+        self._clear_dataset_sources()
+
+    def _clear_dataset_sources(self) -> None:
+        self._pause()
+        self._tum_generation += 1
+        self._invalidate_decode_pipeline(clear_cache=True)
+        self.gt = None
+        self.frame_source = None
+        self.decoded_cache = None
+        self.synchronizer = None
+        self.image_topics = []
+        self._pending_topic = None
+        self.current_index = 0
+        self._source_fps = None
+        self._playback_times = np.empty(0, dtype=np.float64)
+        self.controls.gt_path.clear()
+        self.controls.bag_path.clear()
+        self.controls.set_topics([])
+        self.timeline.set_frame_count(0, True)
+        self.timeline.set_fps(None, 0.0)
+        self.image_panel.clear()
+        self.metrics_panel.clear()
+        self._rebuild_synchronizer()
+        if self._selected_dataset_path:
+            self.statusBar().showMessage(
+                f"Dataset selected: {self._selected_dataset_path}"
+            )
+        else:
+            self.statusBar().showMessage("No dataset selected")
+
     def _browse_tum(self, kind: str) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Open TUM trajectory", "", "TUM files (*.tum *.txt);;All files (*)")
+        initial_path = (
+            self._dataset_browse_root()
+            if kind == "gt"
+            else self._existing_file_parent(self.controls.est_path.text())
+        )
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open TUM trajectory",
+            initial_path,
+            "TUM files (*.tum *.txt);;All files (*)",
+        )
         if path:
             self._load_tum(path, kind)
 
@@ -297,8 +510,11 @@ class MainWindow(QMainWindow):
         field = self.controls.gt_path if kind == "gt" else self.controls.est_path
         field.setText(path)
         self.statusBar().showMessage(f"Loading {kind} trajectory...")
+        generation = self._tum_generation
 
         def completed(trajectory: TumTrajectory) -> None:
+            if generation != self._tum_generation:
+                return
             if kind == "gt":
                 self.gt = trajectory
             else:
@@ -315,7 +531,11 @@ class MainWindow(QMainWindow):
         self._run_worker(load_function, completed)
 
     def _browse_bag(self) -> None:
-        path = QFileDialog.getExistingDirectory(self, "Open ROS2 bag directory")
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "Open ROS2 bag directory",
+            self._dataset_browse_root(),
+        )
         if path:
             self.controls.bag_path.setText(path)
             self._scan_bag()

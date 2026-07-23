@@ -5,7 +5,7 @@ package_name = "tum_bag_gui"
 
 setup(
     name=package_name,
-    version="0.6.0",
+    version="0.7.0",
     packages=find_packages(exclude=("tests",)),
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
