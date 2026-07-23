@@ -11,3 +11,8 @@ build/
 install/
 log/
 /core
+*.bag
+*.db3
+*.mcap
+*.sqlite
+*.sqlite3

@@ -237,6 +237,21 @@ python3 -m pytest -q
 ./run_tum_bag_gui.sh --check
 ```
 
+## Git 一鍵管控
+
+[`git_control/`](git_control/README.md) 提供建立、推送、更新三個入口，預設管理
+`YHH-jimmy/GUI_Design` 的 `tum_bag_gui_v1` 分支：
+
+```bash
+./git_control/create.sh
+./git_control/push.sh "Describe the change"
+./git_control/update.sh
+```
+
+`push.sh` 會在 commit 前顯示並確認變更，阻擋 ROS Bag、sqlite/mcap 研究資料及超過
+50 MB 的檔案；認證交由 Git Credential Manager、SSH 或使用者既有 Git 設定處理，
+不會在專案內保存 token。
+
 ## 常見問題
 
 - `No module named rosbag2_py`：先 source ROS2 Humble，或使用正式啟動器。
