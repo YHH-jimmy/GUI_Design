@@ -20,7 +20,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--sync-mode", choices=("auto", "absolute", "relative"), default="auto")
     parser.add_argument("--alignment", choices=("none", "origin", "se3"), default="none")
-    parser.add_argument("--trajectory-view", choices=("xy", "xz", "yz", "xyz"), default="xy")
+    parser.add_argument("--trajectory-view", choices=("xy", "xz", "yz", "xyz", "top", "third"), default="xy")
     parser.add_argument("--max-time-diff", type=float, default=0.05)
     parser.add_argument(
         "--playback-mode",
@@ -41,6 +41,15 @@ def build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--preload-limit-mb", type=int, default=512)
     parser.add_argument("--decoded-cache-limit-mb", type=int, default=512)
+    parser.add_argument("--pcd-playback", help="LIO-SAM playback directory or its parent")
+    parser.add_argument("--pcd-offset", type=float, default=0.0)
+    parser.add_argument("--pcd-cache-limit-mb", type=int, default=256)
+    parser.add_argument(
+        "--map-quality",
+        choices=("auto", "full", "voxel-0.1", "voxel-0.2", "voxel-0.5"),
+        default="auto",
+    )
+    parser.add_argument("--map-max-points", type=int, default=2_000_000)
     parser.add_argument("--session", help="YAML session file")
     parser.add_argument("--debug", action="store_true")
     profile_group = parser.add_mutually_exclusive_group()
@@ -75,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--preload-limit-mb must be positive")
     if args.decoded_cache_limit_mb <= 0:
         raise SystemExit("--decoded-cache-limit-mb must be positive")
+    if args.pcd_cache_limit_mb <= 0:
+        raise SystemExit("--pcd-cache-limit-mb must be positive")
+    if args.map_max_points <= 0:
+        raise SystemExit("--map-max-points must be positive")
     configure_logging(args.debug)
     profile_level = resolve_profile_level(args)
     profiler = None

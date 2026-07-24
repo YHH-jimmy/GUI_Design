@@ -9,9 +9,14 @@ def test_session_round_trip(tmp_path):
         gt="gt.tum",
         image_topic="/image",
         custom_image_types="types.tsv",
+        pcd_playback="playback",
         image_offset=0.2,
+        pcd_offset=-0.1,
         alignment="se3",
         trajectory_view="xyz",
+        display_frame="ned-to-enu",
+        follow_enabled=True,
+        follow_target="gt",
         playback_mode="fps",
         playback_rate=7.5,
         playback_fps=120.0,
@@ -19,6 +24,11 @@ def test_session_round_trip(tmp_path):
         preview_scale="quarter",
         preload_limit_mb=64,
         decoded_cache_limit_mb=256,
+        pcd_cache_limit_mb=128,
+        map_quality="voxel-0.2",
+        map_max_points=500_000,
+        map_point_size=3.0,
+        show_surf=False,
     )
     save_session(path, original)
     loaded = load_session(path)
@@ -37,6 +47,12 @@ def test_old_session_uses_new_playback_defaults(tmp_path):
     assert loaded.frame_policy == "realtime-skip"
     assert loaded.preview_scale == "full"
     assert loaded.decoded_cache_limit_mb == 512
+    assert loaded.pcd_cache_limit_mb == 256
+    assert loaded.map_quality == "auto"
+    assert loaded.map_max_points == 2_000_000
+    assert loaded.display_frame == "native"
+    assert not loaded.follow_enabled
+    assert loaded.follow_target == "estimation"
 
 
 def test_invalid_session_version(tmp_path):

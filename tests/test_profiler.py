@@ -235,3 +235,8 @@ def test_language_neutral_schema_is_valid_json():
     )
     assert schema["properties"]["schema_version"]["const"] == 1
     assert "build_frame_index_runs" in schema["required"]
+    assert {
+        "load_pcd_playback",
+        "pcd_keyframe_transform",
+        "map_rebuild",
+    }.issubset(schema["properties"]["operations"]["required"])

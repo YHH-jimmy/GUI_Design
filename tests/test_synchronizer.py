@@ -60,3 +60,22 @@ def test_evo_style_se3_alignment_uses_timestamp_associated_poses():
     assert sync.se3_alignment.matched_pairs == 4
     np.testing.assert_allclose(sync.estimation_positions, target, atol=1e-12)
     np.testing.assert_allclose(sync.translation_errors, 0.0, atol=1e-12)
+
+
+def test_pcd_uses_common_normalized_times_offset_and_origin_alignment():
+    gt = trajectory([100.0, 101.0, 102.0], [0.0, 1.0, 2.0])
+    pcd = trajectory([500.0, 501.0, 502.0], [10.0, 11.0, 12.0])
+    sync = Synchronizer(
+        np.asarray([900.0, 901.0, 902.0]),
+        gt,
+        None,
+        sync_mode="relative",
+        alignment="origin",
+        pcd=pcd,
+        pcd_offset=0.5,
+    )
+    np.testing.assert_allclose(sync.pcd_sync_times, [0.5, 1.5, 2.5])
+    np.testing.assert_allclose(sync.pcd_positions, gt.positions)
+    assert sync.pcd_keyframe_at(0) == -1
+    assert sync.pcd_keyframe_at(1) == 0
+    assert sync.pcd_keyframe_at(2) == 1

@@ -6,7 +6,7 @@ import pytest
 from tum_bag_gui.bag.bag_reader import build_frame_source, build_frame_source_profiled
 from tum_bag_gui.bag.bag_reader import BagLoadCancelled
 from tum_bag_gui.bag.custom_types import ImageTypeAdapter, ImageTypeRegistry
-from tum_bag_gui.bag.topic_scanner import scan_image_topics
+from tum_bag_gui.bag.topic_scanner import scan_bag_topics, scan_image_topics
 
 
 @dataclass
@@ -52,6 +52,36 @@ def test_scans_only_supported_image_topics(tmp_path):
     ]
     found = scan_image_topics(bag_dir(tmp_path), lambda path: FakeReader([], topics))
     assert [topic.name for topic in found] == ["/compressed", "/raw"]
+
+
+def test_topic_preview_lists_supported_and_unsupported_topics_with_counts(tmp_path):
+    path = bag_dir(tmp_path)
+    (path / "metadata.yaml").write_text(
+        "rosbag2_bagfile_information:\n"
+        "  storage_identifier: sqlite3\n"
+        "  topics_with_message_count:\n"
+        "    - topic_metadata: {name: /raw}\n"
+        "      message_count: 12\n"
+        "    - topic_metadata: {name: /odom}\n"
+        "      message_count: 5\n",
+        encoding="utf-8",
+    )
+    previews = scan_bag_topics(
+        path,
+        lambda _: FakeReader([], [
+            TopicMetadata("/raw", "sensor_msgs/msg/Image"),
+            TopicMetadata("/custom", "vendor/msg/Frame"),
+            TopicMetadata("/odom", "nav_msgs/msg/Odometry"),
+        ]),
+        ImageTypeRegistry([ImageTypeAdapter(
+            message_type="vendor/msg/Frame", payload_kind="compressed", data_field="data"
+        )]),
+    )
+    assert [(item.name, item.message_count, item.format_label, item.supported) for item in previews] == [
+        ("/custom", None, "Custom", True),
+        ("/odom", 5, "-", False),
+        ("/raw", 12, "Raw", True),
+    ]
 
 
 def test_header_timestamp_priority_and_bag_fallback(tmp_path):

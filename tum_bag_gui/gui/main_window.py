@@ -26,9 +26,9 @@ from tum_bag_gui.bag.custom_types import (
     ImageTypeRegistry,
     default_custom_types_path,
 )
-from tum_bag_gui.bag.frame_index import DecodedFrameCache
+from tum_bag_gui.bag.frame_index import DecodedFrameCache, ImageTopic
 from tum_bag_gui.bag.image_decoder import decode_image
-from tum_bag_gui.bag.topic_scanner import scan_image_topics
+from tum_bag_gui.bag.topic_scanner import scan_bag_topics
 from tum_bag_gui.core.dataset_registry import DatasetRegistry
 from tum_bag_gui.core.fps_tracker import PlaybackFpsTracker, estimate_source_fps
 from tum_bag_gui.core.playback_controller import (
@@ -39,12 +39,22 @@ from tum_bag_gui.core.playback_controller import (
 )
 from tum_bag_gui.core.session import SessionConfig, load_session, save_session
 from tum_bag_gui.core.synchronizer import Synchronizer
+from tum_bag_gui.pcd import (
+    MapAccumulator,
+    MapSnapshot,
+    PcdCloudCache,
+    PcdPlaybackSource,
+    load_playback_source,
+    read_pcd,
+)
 from tum_bag_gui.tum.trajectory import TumTrajectory
 from tum_bag_gui.tum.tum_parser import parse_tum_file
 
 from .control_panel import ControlPanel
 from .dataset_dialog import DatasetManagerDialog
 from .image_panel import ImagePanel
+from .input_setup_dialog import InputSetupDialog
+from .input_summary_bar import InputSummaryBar
 from .metrics_panel import MetricsPanel
 from .timeline_panel import TimelinePanel
 from .trajectory_panel import TrajectoryPanel
@@ -102,6 +112,9 @@ class MainWindow(QMainWindow):
         self.frame_source: BagFrameSource | None = None
         self.image_type_registry = ImageTypeRegistry()
         self.decoded_cache: DecodedFrameCache | None = None
+        self.pcd_source: PcdPlaybackSource | None = None
+        self.pcd_cache: PcdCloudCache | None = None
+        self.map_accumulator: MapAccumulator | None = None
         self.synchronizer: Synchronizer | None = None
         self.current_index = 0
         self._frame_request_token = 0
@@ -122,11 +135,13 @@ class MainWindow(QMainWindow):
             None if default_dataset is None else default_dataset.path
         )
         self._pending_topic: str | None = None
+        self._pending_pcd_path: str | None = None
         self._workers: set[FunctionWorker] = set()
         self._bag_busy = False
         self._closing = False
         self._bag_generation = 0
         self._bag_cancel_event: Event | None = None
+        self._active_load_kind = "bag"
         self._tum_generation = 0
         self._decode_generation = 0
         self._decode_queue: list[tuple[int, int]] = []
@@ -135,6 +150,15 @@ class MainWindow(QMainWindow):
         self._decode_failures: dict[int, tuple[str, str]] = {}
         self._desired_image_index: int | None = None
         self._awaiting_display_index: int | None = None
+        self._map_generation = 0
+        self._map_active_generation: int | None = None
+        self._map_desired_keyframe = -1
+        self._map_displayed_keyframe = -2
+        self._awaiting_map_keyframe: int | None = None
+        self._pcd_prefetch_generation = 0
+        self._pcd_as_est = False
+        self._pending_pcd_as_est = False
+        self._map_max_points = int(getattr(args, "map_max_points", 2_000_000))
         self._playback_times = np.empty(0, dtype=np.float64)
         self._playback_anchor_index = 0
         self._playback_anchor_ns = 0
@@ -144,6 +168,8 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._advance_playback)
 
         self.controls = ControlPanel()
+        self.input_setup_dialog = InputSetupDialog(self.controls, self)
+        self.input_summary = InputSummaryBar()
         self._refresh_dataset_controls()
         default_types = default_custom_types_path()
         if default_types is not None:
@@ -158,7 +184,7 @@ class MainWindow(QMainWindow):
         splitter.setSizes([700, 700])
         central = QWidget()
         layout = QVBoxLayout(central)
-        layout.addWidget(self.controls)
+        layout.addWidget(self.input_summary)
         layout.addWidget(splitter, 1)
         layout.addWidget(self.metrics_panel)
         layout.addWidget(self.timeline)
@@ -196,11 +222,18 @@ class MainWindow(QMainWindow):
         self.controls.gtBrowseRequested.connect(lambda: self._browse_tum("gt"))
         self.controls.estimationBrowseRequested.connect(lambda: self._browse_tum("estimation"))
         self.controls.bagBrowseRequested.connect(self._browse_bag)
+        self.controls.pcdBrowseRequested.connect(self._browse_pcd)
+        self.controls.pcdLoadRequested.connect(self._load_pcd_playback)
         self.controls.customTypesBrowseRequested.connect(self._browse_custom_types)
         self.controls.scanBagRequested.connect(self._scan_bag)
         self.controls.loadTopicRequested.connect(self._load_selected_topic)
         self.controls.cancelBagLoadRequested.connect(self._cancel_bag_load)
         self.controls.settingsChanged.connect(self._settings_changed)
+        self.controls.progressChanged.connect(self.input_summary.set_progress)
+        self.input_summary.setupRequested.connect(self._open_input_setup)
+        self.input_summary.cancelRequested.connect(self._cancel_bag_load)
+        self.input_setup_dialog.applyRequested.connect(self._apply_input_setup)
+        self.input_setup_dialog.forceReloadRequested.connect(self._force_reload_inputs)
         self.timeline.firstRequested.connect(lambda: self._set_frame(0))
         self.timeline.previousRequested.connect(lambda: self._set_frame(self.current_index - 1))
         self.timeline.nextRequested.connect(lambda: self._set_frame(self.current_index + 1))
@@ -211,6 +244,152 @@ class MainWindow(QMainWindow):
             self._playback_settings_changed
         )
         self.timeline.previewScaleChanged.connect(self._preview_scale_changed)
+        self.trajectory_panel.mapSettingsChanged.connect(self._map_settings_changed)
+        self.trajectory_panel.appearanceChanged.connect(self._appearance_changed)
+        self.trajectory_panel.usePcdAsEstRequested.connect(self._use_pcd_as_est)
+        self._update_input_summary()
+
+    def _open_input_setup(self) -> None:
+        if not self._bag_busy:
+            self.input_setup_dialog.open_for_editing()
+
+    @staticmethod
+    def _same_path(first: str | Path, second: str | Path) -> bool:
+        return Path(first).expanduser().resolve() == Path(second).expanduser().resolve()
+
+    def _pcd_input_is_loaded(self, selected: str) -> bool:
+        if self.pcd_source is None:
+            return False
+        path = Path(selected).expanduser().resolve()
+        root = self.pcd_source.metadata.root.resolve()
+        return path == root or (path / "playback").resolve() == root
+
+    def _force_reload_inputs(self) -> None:
+        self._release_loaded_sources_for_reload()
+        self._apply_input_setup(force_reload=True)
+
+    def _release_loaded_sources_for_reload(self) -> None:
+        """Release old payloads before a force reload so RAM cannot double up."""
+        self._pause()
+        self._invalidate_decode_pipeline(clear_cache=True)
+        if self.frame_source is not None:
+            self.frame_source.serialized_cache.clear()
+        self.frame_source = None
+        self.decoded_cache = None
+        self.image_panel.clear()
+        self.timeline.set_frame_count(0, True)
+        self._source_fps = None
+        self._playback_times = np.empty(0, dtype=np.float64)
+
+        was_pcd_estimation = self._pcd_as_est
+        self._map_generation += 1
+        self._pcd_prefetch_generation += 1
+        if self.pcd_cache is not None:
+            self.pcd_cache.clear()
+        self.pcd_source = None
+        self.pcd_cache = None
+        self.map_accumulator = None
+        self.trajectory_panel.clear_map()
+        if was_pcd_estimation:
+            self.estimation = None
+            self._pcd_as_est = False
+            self._pending_pcd_as_est = True
+        self.synchronizer = None
+        self.current_index = 0
+
+    def _apply_input_setup(self, force_reload: bool = False) -> None:
+        draft = {
+            "dataset": self.controls.current_dataset_path(),
+            "gt": self.controls.gt_path.text().strip(),
+            "estimation": self.controls.est_path.text().strip(),
+            "bag": self.controls.bag_path.text().strip(),
+            "topic": self.controls.topic.currentText(),
+            "pcd": self.controls.pcd_path.text().strip(),
+        }
+        if draft["dataset"] and draft["dataset"] != self._selected_dataset_path:
+            self._dataset_changed(draft["dataset"])
+            self.controls.gt_path.setText(draft["gt"])
+            self.controls.est_path.setText(draft["estimation"])
+            self.controls.bag_path.setText(draft["bag"])
+            self.controls.pcd_path.setText(draft["pcd"])
+
+        for kind, value in (
+            ("gt", draft["gt"]),
+            ("estimation", draft["estimation"]),
+        ):
+            trajectory = self.gt if kind == "gt" else self.estimation
+            if not value:
+                if trajectory is not None:
+                    if kind == "gt":
+                        self.gt = None
+                    else:
+                        self.estimation = None
+                        self._pcd_as_est = False
+                continue
+            if trajectory is None or not self._same_path(
+                trajectory.source_path, value
+            ):
+                self._load_tum(value, kind)
+
+        pcd_needs_load = bool(
+            draft["pcd"]
+            and (force_reload or not self._pcd_input_is_loaded(draft["pcd"]))
+        )
+        if not draft["pcd"] and self.pcd_source is not None:
+            if self._pcd_as_est:
+                self.estimation = None
+                self._pcd_as_est = False
+            self.pcd_source = None
+            self.pcd_cache = None
+            self.map_accumulator = None
+            self.trajectory_panel.clear_map()
+
+        bag_is_loaded = bool(
+            draft["bag"]
+            and self.frame_source is not None
+            and self._same_path(self.frame_source.bag_path, draft["bag"])
+            and (
+                not draft["topic"]
+                or self.frame_source.topic.name == draft["topic"]
+            )
+        )
+        if not draft["bag"] and self.frame_source is not None:
+            self._invalidate_decode_pipeline(clear_cache=True)
+            self.frame_source = None
+            self.decoded_cache = None
+            self.image_topics = []
+            self.controls.set_topics([])
+            self.image_panel.clear()
+
+        self._settings_changed()
+
+        if draft["bag"] and (force_reload or not bag_is_loaded):
+            self._pending_topic = draft["topic"] or None
+            self._pending_pcd_path = draft["pcd"] if pcd_needs_load else None
+            self._load_selected_topic()
+        elif pcd_needs_load:
+            self.controls.pcd_path.setText(draft["pcd"])
+            self._load_pcd_playback()
+        else:
+            self._update_input_summary()
+
+    def _update_input_summary(self) -> None:
+        dataset_path = self._selected_dataset_path
+        dataset = Path(dataset_path).name if dataset_path else "None"
+        image = (
+            f"{self.frame_source.topic.name} ({len(self.frame_source):,})"
+            if self.frame_source is not None
+            else "None"
+        )
+        pcd = (
+            f"{len(self.pcd_source.records):,} keyframes"
+            if self.pcd_source is not None
+            else "None"
+        )
+        sync = self.controls.sync_mode.currentText()
+        self.input_summary.set_summary(
+            f"Dataset: {dataset} | Image: {image} | PCD: {pcd} | Sync: {sync}"
+        )
 
     def _run_worker(
         self,
@@ -249,6 +428,7 @@ class MainWindow(QMainWindow):
     def _set_bag_busy(self, busy: bool) -> None:
         self._bag_busy = busy
         self.controls.set_bag_loading(busy)
+        self.input_summary.set_loading(busy)
         self.timeline.set_loading(busy)
         self.image_panel.setEnabled(not busy)
         self.trajectory_panel.setEnabled(not busy)
@@ -263,12 +443,24 @@ class MainWindow(QMainWindow):
 
     def _begin_bag_operation(self, scanning: bool) -> tuple[int, Event]:
         self._pause()
+        self._active_load_kind = "bag"
         self._bag_generation += 1
         generation = self._bag_generation
         cancel_event = Event()
         self._bag_cancel_event = cancel_event
         self._set_bag_busy(True)
         self.controls.begin_bag_progress(scanning=scanning)
+        return generation, cancel_event
+
+    def _begin_pcd_operation(self) -> tuple[int, Event]:
+        self._pause()
+        self._active_load_kind = "pcd"
+        self._bag_generation += 1
+        generation = self._bag_generation
+        cancel_event = Event()
+        self._bag_cancel_event = cancel_event
+        self._set_bag_busy(True)
+        self.controls.begin_pcd_progress()
         return generation, cancel_event
 
     def _bag_operation_is_current(self, generation: int) -> bool:
@@ -286,7 +478,8 @@ class MainWindow(QMainWindow):
             return
         self._bag_cancel_event.set()
         self.controls.show_cancelling()
-        self.statusBar().showMessage("Cancelling bag loading...")
+        label = "PCD playback" if self._active_load_kind == "pcd" else "bag"
+        self.statusBar().showMessage(f"Cancelling {label} loading...")
 
     def _bag_worker_failed(
         self,
@@ -298,14 +491,18 @@ class MainWindow(QMainWindow):
             return
         cancelled = (
             self._bag_cancel_event is not None and self._bag_cancel_event.is_set()
-        ) or "Bag loading was cancelled" in message
+        ) or "loading was cancelled" in message.lower()
         if not self._finish_bag_lock(generation):
             return
         if cancelled:
             self.controls.cancel_bag_progress()
-            self.statusBar().showMessage("Bag loading cancelled")
+            label = "PCD playback" if self._active_load_kind == "pcd" else "Bag"
+            self.statusBar().showMessage(f"{label} loading cancelled")
             return
-        self.controls.fail_bag_progress()
+        if self._active_load_kind == "pcd":
+            self.controls.fail_pcd_progress()
+        else:
+            self.controls.fail_bag_progress()
         self._worker_failed(message, details)
 
     def _invalidate_decode_pipeline(self, clear_cache: bool = True) -> None:
@@ -351,6 +548,7 @@ class MainWindow(QMainWindow):
             selected,
         )
         self._selected_dataset_path = self.controls.current_dataset_path()
+        self._update_input_summary()
 
     def _dataset_browse_root(self) -> str:
         path = self.controls.current_dataset_path()
@@ -394,7 +592,10 @@ class MainWindow(QMainWindow):
         )
         self.controls.select_dataset_path(previous)
         self._selected_dataset_path = previous
-        self._dataset_changed(entry.path)
+        if self.controls.changes_deferred:
+            self.controls.select_dataset_path(entry.path)
+        else:
+            self._dataset_changed(entry.path)
 
     def _set_default_dataset(self) -> None:
         path = self.controls.current_dataset_path()
@@ -437,11 +638,16 @@ class MainWindow(QMainWindow):
         if self._bag_busy:
             self.controls.select_dataset_path(self._selected_dataset_path)
             return
-        if self.gt is not None or self.frame_source is not None or self._playing:
+        if (
+            self.gt is not None
+            or self.frame_source is not None
+            or self.pcd_source is not None
+            or self._playing
+        ):
             answer = QMessageBox.question(
                 self,
                 "Change dataset",
-                "Changing the dataset clears the loaded GT and ROS2 Bag.\n"
+                "Changing the dataset clears the loaded GT, ROS2 Bag, and PCD playback.\n"
                 "The Estimation trajectory will be kept.\n\nContinue?",
             )
             if answer != QMessageBox.StandardButton.Yes:
@@ -467,8 +673,17 @@ class MainWindow(QMainWindow):
         self._pause()
         self._tum_generation += 1
         self._invalidate_decode_pipeline(clear_cache=True)
+        if self._pcd_as_est:
+            self.estimation = None
+            self.controls.est_path.clear()
         self.gt = None
         self.frame_source = None
+        self.pcd_source = None
+        self.pcd_cache = None
+        self.map_accumulator = None
+        self._pcd_as_est = False
+        self._pending_pcd_as_est = False
+        self._pending_pcd_path = None
         self.decoded_cache = None
         self.synchronizer = None
         self.image_topics = []
@@ -478,12 +693,15 @@ class MainWindow(QMainWindow):
         self._playback_times = np.empty(0, dtype=np.float64)
         self.controls.gt_path.clear()
         self.controls.bag_path.clear()
+        self.controls.pcd_path.clear()
         self.controls.set_topics([])
         self.timeline.set_frame_count(0, True)
         self.timeline.set_fps(None, 0.0)
         self.image_panel.clear()
+        self.trajectory_panel.clear_map()
         self.metrics_panel.clear()
         self._rebuild_synchronizer()
+        self._update_input_summary()
         if self._selected_dataset_path:
             self.statusBar().showMessage(
                 f"Dataset selected: {self._selected_dataset_path}"
@@ -504,7 +722,15 @@ class MainWindow(QMainWindow):
             "TUM files (*.tum *.txt);;All files (*)",
         )
         if path:
-            self._load_tum(path, kind)
+            if self.controls.changes_deferred:
+                field = (
+                    self.controls.gt_path
+                    if kind == "gt"
+                    else self.controls.est_path
+                )
+                field.setText(path)
+            else:
+                self._load_tum(path, kind)
 
     def _load_tum(self, path: str, kind: str) -> None:
         field = self.controls.gt_path if kind == "gt" else self.controls.est_path
@@ -519,6 +745,7 @@ class MainWindow(QMainWindow):
                 self.gt = trajectory
             else:
                 self.estimation = trajectory
+                self._pcd_as_est = False
             self.statusBar().showMessage(f"Loaded {len(trajectory)} poses from {trajectory.source_path}")
             self._rebuild_synchronizer()
 
@@ -538,7 +765,97 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.controls.bag_path.setText(path)
-            self._scan_bag()
+            if not self.controls.changes_deferred:
+                self._scan_bag()
+
+    def _browse_pcd(self) -> None:
+        current = self.controls.pcd_path.text().strip()
+        initial = current if current and Path(current).is_dir() else str(Path.home())
+        path = QFileDialog.getExistingDirectory(
+            self,
+            "Open LIO-SAM PCD playback directory",
+            initial,
+        )
+        if path:
+            self.controls.pcd_path.setText(path)
+            if not self.controls.changes_deferred:
+                self._load_pcd_playback()
+
+    def _load_pcd_playback(self) -> None:
+        if self._bag_busy:
+            return
+        path = self.controls.pcd_path.text().strip()
+        if not path:
+            QMessageBox.warning(
+                self,
+                "Missing PCD playback",
+                "Select a playback directory or its parent output directory first.",
+            )
+            return
+        generation, cancel_event = self._begin_pcd_operation()
+        self.statusBar().showMessage("Loading PCD playback index...")
+
+        def operation(report):
+            if cancel_event.is_set():
+                raise InterruptedError("PCD playback loading was cancelled")
+            if self.profiler is None:
+                source = load_playback_source(
+                    path,
+                    progress_callback=report,
+                    cancel_callback=cancel_event.is_set,
+                )
+            else:
+                source = self.profiler.measure_call(
+                    "load_pcd_playback",
+                    load_playback_source,
+                    path,
+                    progress_callback=report,
+                    cancel_callback=cancel_event.is_set,
+                )
+            if cancel_event.is_set():
+                raise InterruptedError("PCD playback loading was cancelled")
+            return source
+
+        def completed(source: PcdPlaybackSource) -> None:
+            if not self._bag_operation_is_current(generation):
+                return
+            if cancel_event.is_set():
+                self._bag_worker_failed(
+                    generation, "PCD playback loading was cancelled", ""
+                )
+                return
+            self._finish_bag_lock(generation)
+            self.pcd_source = source
+            self.pcd_cache = PcdCloudCache(
+                self.controls.pcd_cache_limit.value() * 1024 * 1024
+            )
+            self.controls.pcd_path.setText(str(source.metadata.root))
+            self.controls.finish_pcd_progress(
+                len(source.records), source.total_points
+            )
+            self.trajectory_panel.set_view("xyz")
+            self._rebuild_synchronizer()
+            count = self._master_count()
+            self.current_index = min(self.current_index, max(0, count - 1))
+            if count:
+                self._set_frame(self.current_index)
+            self.statusBar().showMessage(
+                f"Loaded {len(source.records)} PCD keyframes "
+                f"({source.total_points:,} local feature points)"
+            )
+            if self._pending_pcd_as_est:
+                self._pending_pcd_as_est = False
+                self._use_pcd_as_est(confirm=False)
+
+        self._run_worker(
+            operation,
+            completed,
+            failed=lambda message, details: self._bag_worker_failed(
+                generation, message, details
+            ),
+            progress=self.controls.update_pcd_progress,
+            progress_aware=True,
+        )
 
     def _browse_custom_types(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -549,7 +866,10 @@ class MainWindow(QMainWindow):
         )
         if path:
             self.controls.custom_types_path.setText(path)
-            if self.controls.bag_path.text().strip():
+            if (
+                not self.controls.changes_deferred
+                and self.controls.bag_path.text().strip()
+            ):
                 self._scan_bag()
 
     def _load_image_type_registry(self) -> ImageTypeRegistry:
@@ -583,10 +903,20 @@ class MainWindow(QMainWindow):
                 )
                 return
             self._finish_bag_lock(generation)
-            self.controls.finish_bag_scan(len(topics))
-            self.image_topics = topics
-            self.controls.set_topics(topics)
-            if not topics:
+            self.controls.finish_bag_scan(sum(item.supported for item in topics))
+            supported_topics = [
+                ImageTopic(item.name, item.message_type, item.adapter)
+                for item in topics
+                if item.supported
+            ]
+            self.image_topics = supported_topics
+            self.controls.set_topics(supported_topics)
+            self.input_setup_dialog.set_topic_preview(
+                path,
+                self.controls.custom_types_path.text().strip(),
+                topics,
+            )
+            if not supported_topics:
                 QMessageBox.warning(
                     self,
                     "No supported image topic",
@@ -595,10 +925,11 @@ class MainWindow(QMainWindow):
                     "Add custom ROS2 message mappings with Custom type TSV.",
                 )
                 self.statusBar().showMessage("No supported image topic found")
+                self._start_pending_pcd_load()
                 return
             custom_count = len(registry.custom_types)
             suffix = f" using {custom_count} custom type mapping(s)" if custom_count else ""
-            self.statusBar().showMessage(f"Found {len(topics)} supported image topic(s){suffix}")
+            self.statusBar().showMessage(f"Found {len(supported_topics)} supported image topic(s){suffix}")
             desired = self._pending_topic
             self._pending_topic = None
             if desired:
@@ -607,17 +938,20 @@ class MainWindow(QMainWindow):
                     QMessageBox.warning(self, "Image topic not found", f"Image topic does not exist in bag: {desired}")
                     return
                 self.controls.topic.setCurrentIndex(index)
+                self.input_setup_dialog.set_topic_preview(
+                    path, self.controls.custom_types_path.text().strip(), topics
+                )
                 self._load_selected_topic()
 
         def scan_operation():
             if cancel_event.is_set():
                 raise BagLoadCancelled("Bag loading was cancelled")
             if self.profiler is None:
-                topics = scan_image_topics(path, type_registry=registry)
+                topics = scan_bag_topics(path, type_registry=registry)
             else:
                 topics = self.profiler.measure_call(
                     "scan_image_topics",
-                    scan_image_topics,
+                    scan_bag_topics,
                     path,
                     type_registry=registry,
                 )
@@ -650,8 +984,7 @@ class MainWindow(QMainWindow):
         self.current_index = 0
         self._source_fps = None
         self._playback_times = np.empty(0, dtype=np.float64)
-        self.timeline.set_frame_count(0, True)
-        self.timeline.set_fps(None, 0.0)
+        self._rebuild_synchronizer()
         generation, cancel_event = self._begin_bag_operation(scanning=False)
         self.statusBar().showMessage("Building image frame index...")
 
@@ -686,6 +1019,7 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(f"Loaded {len(source)} image frames ({size_mb:.1f} MB serialized)")
             self._rebuild_synchronizer()
             self._set_frame(0)
+            self._start_pending_pcd_load()
 
         def failed(message: str, details: str) -> None:
             self._bag_worker_failed(generation, message, details)
@@ -734,18 +1068,78 @@ class MainWindow(QMainWindow):
 
     def _settings_changed(self) -> None:
         self._rebuild_synchronizer()
-        if self.synchronizer is not None and self.frame_source is not None:
-            self._update_sync_views(self.current_index)
+        if self.synchronizer is not None and self._master_count():
+            self._set_frame(self.current_index)
+
+    def _appearance_changed(self) -> None:
+        self.statusBar().showMessage("Trajectory appearance updated", 2000)
+
+    def _start_pending_pcd_load(self) -> None:
+        if not self._pending_pcd_path:
+            return
+        path = self._pending_pcd_path
+        self._pending_pcd_path = None
+        self.controls.pcd_path.setText(path)
+        QTimer.singleShot(0, self._load_pcd_playback)
+
+    def _master_count(self) -> int:
+        if self.frame_source is not None:
+            return len(self.frame_source)
+        if self.pcd_source is not None:
+            return len(self.pcd_source.records)
+        return 0
+
+    def _master_full_seek(self) -> bool:
+        if self.frame_source is not None:
+            return self.frame_source.full_seek_available
+        return self.pcd_source is not None
+
+    def _master_timestamps(self) -> np.ndarray:
+        if self.frame_source is not None:
+            return np.asarray(
+                [record.timestamp for record in self.frame_source.records],
+                dtype=np.float64,
+            )
+        if self.pcd_source is not None:
+            return self.pcd_source.timestamps
+        return np.empty(0, dtype=np.float64)
+
+    def _configure_map_accumulator(self) -> None:
+        self._map_generation += 1
+        self._map_desired_keyframe = -1
+        self._map_displayed_keyframe = -2
+        self._awaiting_map_keyframe = None
+        self._pcd_prefetch_generation += 1
+        self.trajectory_panel.clear_map()
+        if self.pcd_source is None or self.synchronizer is None:
+            self.map_accumulator = None
+            return
+        max_bytes = self.controls.pcd_cache_limit.value() * 1024 * 1024
+        if self.pcd_cache is None or self.pcd_cache.max_bytes != max_bytes:
+            self.pcd_cache = PcdCloudCache(max_bytes)
+        self.map_accumulator = MapAccumulator(
+            self.pcd_source,
+            self.pcd_cache,
+            quality=self.trajectory_panel.map_quality_value(),
+            max_points=self._map_max_points,
+            alignment=self.synchronizer.pcd_alignment,
+            measure_keyframe=(
+                None
+                if self.profiler is None
+                else lambda function: self.profiler.measure_call(
+                    "pcd_keyframe_transform", function
+                )
+            ),
+        )
 
     def _rebuild_synchronizer(self) -> None:
-        image_timestamps = (
-            np.asarray([record.timestamp for record in self.frame_source.records])
-            if self.frame_source is not None
-            else np.empty(0, dtype=np.float64)
+        master_timestamps = self._master_timestamps()
+        pcd_trajectory = (
+            None if self.pcd_source is None else self.pcd_source.as_trajectory()
         )
         try:
             synchronizer_kwargs = {
-                "image_timestamps": image_timestamps,
+                "image_timestamps": master_timestamps,
                 "gt": self.gt,
                 "estimation": self.estimation,
                 "sync_mode": self.controls.sync_mode.currentText(),
@@ -753,7 +1147,13 @@ class MainWindow(QMainWindow):
                 "max_time_diff": self.controls.max_time_diff.value(),
                 "gt_offset": self.controls.gt_offset.value(),
                 "estimation_offset": self.controls.estimation_offset.value(),
-                "image_offset": self.controls.image_offset.value(),
+                "image_offset": (
+                    self.controls.image_offset.value()
+                    if self.frame_source is not None
+                    else self.controls.pcd_offset.value()
+                ),
+                "pcd": pcd_trajectory,
+                "pcd_offset": self.controls.pcd_offset.value(),
             }
             if self.profiler is None:
                 self.synchronizer = Synchronizer(**synchronizer_kwargs)
@@ -778,29 +1178,187 @@ class MainWindow(QMainWindow):
         self._playback_times = monotonic_playback_times(
             self.synchronizer.image_sync_times
         )
+        self._source_fps = estimate_source_fps(master_timestamps)
+        self.timeline.set_frame_count(
+            self._master_count(), self._master_full_seek()
+        )
+        self._update_fps_display(0.0)
+        self._configure_map_accumulator()
         status_messages = []
         if self.synchronizer.se3_alignment is not None:
             status_messages.append(
                 f"EVO-style SE(3) alignment: {self.synchronizer.se3_alignment.matched_pairs} associated poses"
             )
-        if self.frame_source is not None and self.controls.sync_mode.currentText() == "auto":
+        if self.synchronizer.pcd_se3_alignment is not None:
+            status_messages.append(
+                "PCD EVO-style SE(3) alignment: "
+                f"{self.synchronizer.pcd_se3_alignment.matched_pairs} associated poses"
+            )
+        if self._master_count() and self.controls.sync_mode.currentText() == "auto":
             if self.synchronizer.resolved_mode == "relative":
                 status_messages.append("Absolute ranges do not overlap; auto selected relative time")
             else:
                 status_messages.append("Auto synchronization selected absolute time")
         if status_messages:
             self.statusBar().showMessage("; ".join(status_messages))
+        self._update_input_summary()
+
+    def _request_map_for_frame(self, frame_index: int) -> None:
+        if self.synchronizer is None or self.map_accumulator is None:
+            return
+        target = self.synchronizer.pcd_keyframe_at(frame_index)
+        if target == self._map_displayed_keyframe:
+            return
+        self._map_desired_keyframe = target
+        self._map_generation += 1
+        if self._playing and not self._uses_realtime_skip():
+            self._awaiting_map_keyframe = target
+        if self._map_active_generation is None:
+            self._start_map_worker()
+
+    def _start_map_worker(self) -> None:
+        if self.map_accumulator is None or self._map_active_generation is not None:
+            return
+        generation = self._map_generation
+        target = self._map_desired_keyframe
+        accumulator = self.map_accumulator
+        self._map_active_generation = generation
+
+        def operation():
+            cancelled = lambda: (
+                self._closing
+                or generation != self._map_generation
+                or accumulator is not self.map_accumulator
+            )
+            if self.profiler is None:
+                return accumulator.seek(target, cancelled=cancelled)
+            return self.profiler.measure_call(
+                "map_rebuild",
+                accumulator.seek,
+                target,
+                cancelled=cancelled,
+            )
+
+        def completed(snapshot: MapSnapshot) -> None:
+            if self._map_active_generation == generation:
+                self._map_active_generation = None
+            if (
+                self._closing
+                or generation != self._map_generation
+                or accumulator is not self.map_accumulator
+            ):
+                self._start_map_worker()
+                return
+            self._map_displayed_keyframe = snapshot.keyframe_index
+            self.trajectory_panel.set_map_snapshot(
+                snapshot.corner,
+                snapshot.surf,
+                snapshot.trajectory,
+                keyframe_index=snapshot.keyframe_index,
+                voxel_size=snapshot.voxel_size,
+            )
+            if self._awaiting_map_keyframe == snapshot.keyframe_index:
+                self._awaiting_map_keyframe = None
+            if self.frame_source is None:
+                self._record_displayed_frame()
+            self.statusBar().showMessage(
+                f"PCD map: keyframe {snapshot.keyframe_index + 1} / "
+                f"{len(self.pcd_source.records) if self.pcd_source else 0}, "
+                f"{len(snapshot.corner) + len(snapshot.surf):,} displayed points"
+            )
+            self._prefetch_pcd(snapshot.keyframe_index)
+            if self._playing:
+                self._schedule_next()
+            if self._map_desired_keyframe != snapshot.keyframe_index:
+                self._start_map_worker()
+
+        def failed(message: str, details: str) -> None:
+            if self._map_active_generation == generation:
+                self._map_active_generation = None
+            cancelled = (
+                generation != self._map_generation
+                or "cancelled" in message.lower()
+                or "cancelled" in details.lower()
+            )
+            if cancelled:
+                self._start_map_worker()
+                return
+            self._awaiting_map_keyframe = None
+            self._pause()
+            LOGGER.error("Unable to rebuild PCD map:\n%s", details)
+            QMessageBox.critical(self, "PCD map failed", message)
+
+        self._run_worker(operation, completed, failed=failed)
+
+    def _prefetch_pcd(self, keyframe_index: int) -> None:
+        if self.pcd_source is None or self.pcd_cache is None:
+            return
+        self._pcd_prefetch_generation += 1
+        generation = self._pcd_prefetch_generation
+        source = self.pcd_source
+        cache = self.pcd_cache
+        stop = min(len(source.records), keyframe_index + 9)
+
+        def operation():
+            for index in range(keyframe_index + 1, stop):
+                if generation != self._pcd_prefetch_generation or self._closing:
+                    return
+                record = source.records[index]
+                for layer, path in (
+                    ("corner", record.corner_path),
+                    ("surf", record.surf_path),
+                ):
+                    key = (index, layer)
+                    if cache.get(key) is None:
+                        cache.put(key, read_pcd(path))
+
+        self._run_worker(
+            operation,
+            lambda _value: None,
+            failed=lambda _message, _details: None,
+        )
+
+    def _map_settings_changed(self) -> None:
+        self._pause()
+        self._configure_map_accumulator()
+        if self._master_count():
+            self._request_map_for_frame(self.current_index)
+
+    def _use_pcd_as_est(self, confirm: bool = True) -> None:
+        if self.pcd_source is None:
+            return
+        if confirm and self.estimation is not None and not self._pcd_as_est:
+            answer = QMessageBox.question(
+                self,
+                "Replace estimation",
+                "Replace the currently loaded Estimation trajectory with "
+                "the LIO-SAM playback keyframe poses?",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self.estimation = self.pcd_source.as_trajectory()
+        self._pcd_as_est = True
+        self.controls.est_path.clear()
+        self._rebuild_synchronizer()
+        if self._master_count():
+            self._set_frame(self.current_index)
+        self.statusBar().showMessage(
+            "LIO-SAM playback keyframe poses are now used as Estimation"
+        )
 
     def _set_frame(self, index: int) -> None:
-        if self.frame_source is None or len(self.frame_source) == 0:
+        count = self._master_count()
+        if count == 0:
             return
-        index = max(0, min(int(index), len(self.frame_source) - 1))
+        index = max(0, min(int(index), count - 1))
         self.current_index = index
         self._update_sync_views(index)
-        self._request_image(index)
+        if self.frame_source is not None:
+            self._request_image(index)
+        self._request_map_for_frame(index)
 
     def _update_sync_views(self, index: int) -> None:
-        if self.synchronizer is None or self.frame_source is None:
+        if self.synchronizer is None or self._master_count() == 0:
             return
         result = self.synchronizer.frame_result(index)
         gt_history, est_history = self.synchronizer.histories(index)
@@ -816,7 +1374,9 @@ class MainWindow(QMainWindow):
             bool(self.gt and self.gt.is_position_only),
             self.synchronizer.resolved_mode,
         )
-        self.timeline.update_frame(index, len(self.frame_source), result.image_sync_time)
+        self.timeline.update_frame(
+            index, self._master_count(), result.image_sync_time
+        )
 
     def _request_image(self, index: int) -> None:
         if self.frame_source is None or self.decoded_cache is None:
@@ -996,8 +1556,8 @@ class MainWindow(QMainWindow):
                 break
 
     def _last_frame(self) -> None:
-        if self.frame_source is not None and self.frame_source.full_seek_available:
-            self._set_frame(len(self.frame_source) - 1)
+        if self._master_count() and self._master_full_seek():
+            self._set_frame(self._master_count() - 1)
 
     def _target_fps(self) -> float | None:
         return target_playback_fps(
@@ -1020,13 +1580,22 @@ class MainWindow(QMainWindow):
         if self._playing:
             self._pause()
             return
-        if self.frame_source is None or len(self.frame_source) == 0:
+        count = self._master_count()
+        if count == 0:
             return
-        if self.current_index >= len(self.frame_source) - 1:
+        if self.current_index >= count - 1:
             self._set_frame(0)
-            if not self.frame_source.full_seek_available:
+            if (
+                self.frame_source is not None
+                and not self.frame_source.full_seek_available
+            ):
                 self.frame_source.reset_stream()
         self._playing = True
+        if (
+            self.map_accumulator is not None
+            and self._map_displayed_keyframe != self._map_desired_keyframe
+        ):
+            self._awaiting_map_keyframe = self._map_desired_keyframe
         self._fps_tracker.reset()
         self._update_fps_display(0.0)
         self.timeline.set_playing(True)
@@ -1038,6 +1607,7 @@ class MainWindow(QMainWindow):
         self._playing = False
         self.timer.stop()
         self._awaiting_display_index = None
+        self._awaiting_map_keyframe = None
         self._fps_tracker.reset()
         self._update_fps_display(0.0)
         self.timeline.set_playing(False)
@@ -1058,14 +1628,17 @@ class MainWindow(QMainWindow):
         )
 
     def _schedule_next(self) -> None:
-        if not self._playing or self.synchronizer is None or self.frame_source is None:
+        if not self._playing or self.synchronizer is None:
             return
         if self._uses_realtime_skip():
             self._schedule_realtime_tick()
             return
-        if self._awaiting_display_index is not None:
+        if (
+            self._awaiting_display_index is not None
+            or self._awaiting_map_keyframe is not None
+        ):
             return
-        if self.current_index >= len(self.frame_source) - 1:
+        if self.current_index >= self._master_count() - 1:
             self.timer.start(0)
             return
         interval = playback_interval_ms(
@@ -1078,9 +1651,9 @@ class MainWindow(QMainWindow):
         self.timer.start(interval)
 
     def _schedule_realtime_tick(self) -> None:
-        if self.frame_source is None or not self._playing:
+        if not self._playing:
             return
-        if self.current_index >= len(self.frame_source) - 1:
+        if self.current_index >= self._master_count() - 1:
             self.timer.start(0)
             return
         elapsed = (time.perf_counter_ns() - self._playback_anchor_ns) * 1e-9
@@ -1091,13 +1664,16 @@ class MainWindow(QMainWindow):
         self.timer.start(max(0, min(1000, round((due - elapsed) * 1000.0))))
 
     def _advance_playback(self) -> None:
-        if not self._playing or self.frame_source is None:
+        if not self._playing:
             return
-        if self.current_index >= len(self.frame_source) - 1:
+        if self.current_index >= self._master_count() - 1:
             if not self.timeline.loop.isChecked():
                 self._pause()
                 return
-            if not self.frame_source.full_seek_available:
+            if (
+                self.frame_source is not None
+                and not self.frame_source.full_seek_available
+            ):
                 self.frame_source.reset_stream()
             self._set_frame(0)
             self._reset_playback_anchor()
@@ -1115,7 +1691,8 @@ class MainWindow(QMainWindow):
             self._schedule_next()
             return
         next_index = self.current_index + 1
-        self._awaiting_display_index = next_index
+        if self.frame_source is not None:
+            self._awaiting_display_index = next_index
         self._set_frame(next_index)
 
     def _playback_settings_changed(self) -> None:
@@ -1139,13 +1716,22 @@ class MainWindow(QMainWindow):
             bag=self.controls.bag_path.text().strip() or None,
             image_topic=self.controls.topic.currentText() or None,
             custom_image_types=self.controls.custom_types_path.text().strip() or None,
+            pcd_playback=self.controls.pcd_path.text().strip() or None,
             sync_mode=self.controls.sync_mode.currentText(),
             max_time_diff=self.controls.max_time_diff.value(),
             gt_offset=self.controls.gt_offset.value(),
             estimation_offset=self.controls.estimation_offset.value(),
             image_offset=self.controls.image_offset.value(),
+            pcd_offset=self.controls.pcd_offset.value(),
             alignment=self.controls.alignment.currentText(),
             trajectory_view=self.trajectory_panel.current_view,
+            display_frame=self.trajectory_panel.display_frame_value(),
+            follow_enabled=self.trajectory_panel.follow_enabled(),
+            follow_target=self.trajectory_panel.follow_target_value(),
+            gt_color=self.trajectory_panel.color_value("gt"),
+            estimation_color=self.trajectory_panel.color_value("estimation"),
+            gt_line_style=self.trajectory_panel.line_style_value("gt"),
+            estimation_line_style=self.trajectory_panel.line_style_value("estimation"),
             playback_mode=self.timeline.playback_mode_value(),
             playback_rate=self.timeline.rate.value(),
             playback_fps=float(self.timeline.fps_limit.value()),
@@ -1154,6 +1740,16 @@ class MainWindow(QMainWindow):
             loop=self.timeline.loop.isChecked(),
             preload_limit_mb=self.controls.preload_limit.value(),
             decoded_cache_limit_mb=self.controls.decoded_cache_limit.value(),
+            pcd_cache_limit_mb=self.controls.pcd_cache_limit.value(),
+            map_quality=self.trajectory_panel.map_quality_value(),
+            map_max_points=self._map_max_points,
+            map_point_size=self.trajectory_panel.map_point_size.value(),
+            show_corner=self.trajectory_panel.show_corner.isChecked(),
+            show_surf=self.trajectory_panel.show_surf.isChecked(),
+            show_lio_trajectory=self.trajectory_panel.show_lio_trajectory.isChecked(),
+            pcd_as_est=self._pcd_as_est,
+            corner_color=self.trajectory_panel.color_value("corner"),
+            surf_color=self.trajectory_panel.color_value("surf"),
         )
 
     def _open_session_dialog(self) -> None:
@@ -1182,6 +1778,10 @@ class MainWindow(QMainWindow):
             raise FileNotFoundError(
                 f"Custom image type TSV does not exist: {config.custom_image_types}"
             )
+        if config.pcd_playback and not Path(config.pcd_playback).expanduser().is_dir():
+            raise FileNotFoundError(
+                f"PCD playback directory does not exist: {config.pcd_playback}"
+            )
 
     def _apply_session(self, config: SessionConfig) -> None:
         self.controls.sync_mode.setCurrentText(config.sync_mode)
@@ -1190,11 +1790,30 @@ class MainWindow(QMainWindow):
         self.controls.gt_offset.setValue(config.gt_offset)
         self.controls.estimation_offset.setValue(config.estimation_offset)
         self.controls.image_offset.setValue(config.image_offset)
+        self.controls.pcd_offset.setValue(config.pcd_offset)
         self.controls.preload_limit.setValue(config.preload_limit_mb)
         self.controls.decoded_cache_limit.setValue(config.decoded_cache_limit_mb)
+        self.controls.pcd_cache_limit.setValue(config.pcd_cache_limit_mb)
         if config.custom_image_types:
             self.controls.custom_types_path.setText(config.custom_image_types)
         self.trajectory_panel.set_view(config.trajectory_view)
+        self.trajectory_panel.set_display_frame(config.display_frame)
+        self.trajectory_panel.set_follow(config.follow_enabled, config.follow_target)
+        self.trajectory_panel.set_color("gt", config.gt_color)
+        self.trajectory_panel.set_color("estimation", config.estimation_color)
+        self.trajectory_panel.set_line_style("gt", config.gt_line_style)
+        self.trajectory_panel.set_line_style("estimation", config.estimation_line_style)
+        self.trajectory_panel.set_color("corner", config.corner_color)
+        self.trajectory_panel.set_color("surf", config.surf_color)
+        quality_index = self.trajectory_panel.map_quality.findData(config.map_quality)
+        self.trajectory_panel.map_quality.setCurrentIndex(max(0, quality_index))
+        self._map_max_points = config.map_max_points
+        self.trajectory_panel.map_point_size.setValue(config.map_point_size)
+        self.trajectory_panel.show_corner.setChecked(config.show_corner)
+        self.trajectory_panel.show_surf.setChecked(config.show_surf)
+        self.trajectory_panel.show_lio_trajectory.setChecked(
+            config.show_lio_trajectory
+        )
         mode_index = self.timeline.playback_mode.findData(config.playback_mode)
         self.timeline.playback_mode.setCurrentIndex(max(0, mode_index))
         self.timeline.rate.setValue(config.playback_rate)
@@ -1211,7 +1830,13 @@ class MainWindow(QMainWindow):
         if config.bag:
             self.controls.bag_path.setText(config.bag)
             self._pending_topic = config.image_topic
+            self._pending_pcd_path = config.pcd_playback
+            self._pending_pcd_as_est = config.pcd_as_est
             self._scan_bag()
+        elif config.pcd_playback:
+            self.controls.pcd_path.setText(config.pcd_playback)
+            self._pending_pcd_as_est = config.pcd_as_est
+            self._load_pcd_playback()
 
     def _save_session(self) -> None:
         if self._session_path is None:
@@ -1242,6 +1867,13 @@ class MainWindow(QMainWindow):
         self.controls.decoded_cache_limit.setValue(
             self.args.decoded_cache_limit_mb
         )
+        self.controls.pcd_cache_limit.setValue(self.args.pcd_cache_limit_mb)
+        self.controls.pcd_offset.setValue(self.args.pcd_offset)
+        self._map_max_points = self.args.map_max_points
+        quality_index = self.trajectory_panel.map_quality.findData(
+            self.args.map_quality
+        )
+        self.trajectory_panel.map_quality.setCurrentIndex(max(0, quality_index))
         if self.args.custom_image_types:
             self.controls.custom_types_path.setText(self.args.custom_image_types)
         self.trajectory_panel.set_view(getattr(self.args, "trajectory_view", "xy"))
@@ -1260,7 +1892,11 @@ class MainWindow(QMainWindow):
         if self.args.bag:
             self.controls.bag_path.setText(self.args.bag)
             self._pending_topic = self.args.image_topic
+            self._pending_pcd_path = self.args.pcd_playback
             self._scan_bag()
+        elif self.args.pcd_playback:
+            self.controls.pcd_path.setText(self.args.pcd_playback)
+            self._load_pcd_playback()
 
     def _show_about(self) -> None:
         QMessageBox.about(
@@ -1271,6 +1907,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._closing = True
+        self._map_generation += 1
+        self._pcd_prefetch_generation += 1
         if self._bag_cancel_event is not None:
             self._bag_cancel_event.set()
         self._pause()

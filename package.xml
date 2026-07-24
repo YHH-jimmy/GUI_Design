@@ -2,8 +2,8 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>tum_bag_gui</name>
-  <version>0.7.0</version>
-  <description>Desktop GUI for synchronized TUM trajectory and ROS2 bag image comparison.</description>
+  <version>0.8.0</version>
+  <description>Desktop GUI for synchronized TUM, ROS2 bag image, and LIO-SAM PCD playback comparison.</description>
   <maintainer email="jimmy@example.com">Jimmy</maintainer>
   <license>Apache-2.0</license>
   <buildtool_depend>ament_python</buildtool_depend>

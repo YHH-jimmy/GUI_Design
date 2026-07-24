@@ -61,6 +61,8 @@ class Synchronizer:
         gt_offset: float = 0.0,
         estimation_offset: float = 0.0,
         image_offset: float = 0.0,
+        pcd: TumTrajectory | None = None,
+        pcd_offset: float = 0.0,
     ):
         if max_time_diff < 0:
             raise ValueError("max_time_diff must be non-negative")
@@ -68,6 +70,7 @@ class Synchronizer:
             raise ValueError(f"Unsupported alignment mode: {alignment}")
         self.gt = gt
         self.estimation = estimation
+        self.pcd = pcd
         self.max_time_diff = float(max_time_diff)
         self.alignment = alignment
         raw_image = np.asarray(image_timestamps, dtype=np.float64)
@@ -76,6 +79,8 @@ class Synchronizer:
             source_times["gt"] = gt.timestamps
         if estimation is not None:
             source_times["estimation"] = estimation.timestamps
+        if pcd is not None:
+            source_times["pcd"] = pcd.timestamps
         self.resolved_mode = resolve_sync_mode(sync_mode, source_times)
         self.requested_mode = sync_mode
 
@@ -90,8 +95,16 @@ class Synchronizer:
             if estimation is not None
             else np.empty(0, dtype=np.float64)
         )
+        self.pcd_sync_times = (
+            normalize_timestamps(pcd.timestamps, self.resolved_mode) + pcd_offset
+            if pcd is not None
+            else np.empty(0, dtype=np.float64)
+        )
         self.se3_alignment: SE3Alignment | None = None
+        self.pcd_se3_alignment: SE3Alignment | None = None
+        self.pcd_alignment: SE3Alignment | None = None
         self.estimation_positions = self._aligned_estimation_positions()
+        self.pcd_positions = self._aligned_pcd_positions()
         self._precompute()
 
     def _aligned_estimation_positions(self) -> np.ndarray:
@@ -107,6 +120,41 @@ class Synchronizer:
             self.se3_alignment = estimate_se3_umeyama(source, target)
             return apply_se3(self.estimation.positions, self.se3_alignment)
         return self.estimation.positions.copy()
+
+    def _aligned_pcd_positions(self) -> np.ndarray:
+        if self.pcd is None:
+            return np.empty((0, 3), dtype=np.float64)
+        if self.alignment == "origin" and self.gt is not None:
+            translation = self.gt.positions[0] - self.pcd.positions[0]
+            self.pcd_alignment = SE3Alignment(np.eye(3), translation, 1)
+            return apply_se3(self.pcd.positions, self.pcd_alignment)
+        if self.alignment == "se3" and self.gt is not None:
+            gt_indices, differences = nearest_indices(
+                self.gt_sync_times, self.pcd_sync_times
+            )
+            matched = (gt_indices >= 0) & (
+                np.abs(differences) <= self.max_time_diff
+            )
+            source = self.pcd.positions[matched]
+            target = self.gt.positions[gt_indices[matched]]
+            self.pcd_se3_alignment = estimate_se3_umeyama(source, target)
+            self.pcd_alignment = self.pcd_se3_alignment
+            return apply_se3(self.pcd.positions, self.pcd_se3_alignment)
+        return self.pcd.positions.copy()
+
+    def pcd_keyframe_at(self, frame_index: int) -> int:
+        if frame_index < 0 or frame_index >= len(self.image_sync_times):
+            raise IndexError(f"Frame index out of range: {frame_index}")
+        if len(self.pcd_sync_times) == 0:
+            return -1
+        return int(
+            np.searchsorted(
+                self.pcd_sync_times,
+                self.image_sync_times[frame_index],
+                side="right",
+            )
+            - 1
+        )
 
     def _precompute(self) -> None:
         count = len(self.image_sync_times)

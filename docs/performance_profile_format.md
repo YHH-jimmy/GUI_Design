@@ -21,6 +21,23 @@
 - throughput 是 `frame_count / total_elapsed_seconds`。
 - 沒有樣本的統計值使用 JSON `null`，count 與 total 為 0。
 
+## Operation IDs
+
+V1 的 operation ID 包含：
+
+- `scan_image_topics`
+- `build_frame_source`
+- `decode_image`
+- `parse_tum_file`
+- `synchronizer_construction`
+- `load_pcd_playback`
+- `pcd_keyframe_transform`
+- `map_rebuild`
+
+`pcd_keyframe_transform` 包含一個 keyframe 的 Corner/Surf PCD cache lookup 或讀取、
+local-to-map transform、EVO alignment 與目前品質所需的 voxel filter。
+`map_rebuild` 是一次指定 target keyframe 的完整 seek/rebuild wall time。
+
 ## Compatibility
 
 C++ writer 必須保留 `schema_version: 1`、operation ID、欄位名稱與單位。可使用不同 monotonic

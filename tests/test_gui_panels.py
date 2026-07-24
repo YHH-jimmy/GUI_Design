@@ -4,15 +4,20 @@ from types import SimpleNamespace
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
+import pyqtgraph as pg
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from tum_bag_gui.gui.control_panel import ControlPanel
 from tum_bag_gui.gui.dataset_dialog import DatasetManagerDialog
 from tum_bag_gui.gui.image_panel import ImagePanel
+from tum_bag_gui.gui.input_setup_dialog import InputSetupDialog
+from tum_bag_gui.gui.input_summary_bar import InputSummaryBar
 from tum_bag_gui.gui.main_window import MainWindow
 from tum_bag_gui.gui.timeline_panel import TimelinePanel
 from tum_bag_gui.gui.trajectory_panel import TrajectoryPanel
 from tum_bag_gui.bag.frame_index import DecodedFrameCache
+from tum_bag_gui.bag.custom_types import ImageTypeRegistry
+from tum_bag_gui.bag.topic_scanner import BagTopicPreview
 from tum_bag_gui.core.dataset_registry import DatasetRegistry
 
 
@@ -112,6 +117,80 @@ def test_xyz_view_updates_existing_3d_layers():
     np.testing.assert_allclose(panel.error_3d.pos, [points[-1], points[-1] + 1.0])
 
 
+def test_display_frame_converts_all_xyz_layers_from_ned_to_enu():
+    application = app()
+    panel = TrajectoryPanel()
+    points = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, -6.0]])
+    expected = np.array([[2.0, 1.0, -3.0], [5.0, 4.0, 6.0]])
+
+    panel.set_view("xyz")
+    panel.set_full_trajectories(points, points + 1.0)
+    panel.set_frame(points, points + 1.0, points[-1], points[-1] + 1.0)
+    panel.set_map_snapshot(points, points + 1.0, points, keyframe_index=1)
+    panel.set_display_frame("ned-to-enu")
+
+    np.testing.assert_allclose(panel.full_gt_3d.pos, expected)
+    np.testing.assert_allclose(panel.gt_history_3d.pos, expected)
+    np.testing.assert_allclose(panel.lio_trajectory_3d.pos, expected)
+    np.testing.assert_allclose(panel._corner_chunks[0].pos, expected)
+    np.testing.assert_allclose(panel._map_corner, points)
+
+
+def test_display_frame_applies_to_2d_projection():
+    application = app()
+    panel = TrajectoryPanel()
+    points = np.array([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    panel.set_full_trajectories(points, None)
+    panel.set_display_frame("ned-to-enu")
+    panel.set_view("xz")
+
+    x_data, z_data = panel.full_gt_item.getData()
+    np.testing.assert_allclose(x_data, [2.0, 5.0])
+    np.testing.assert_allclose(z_data, [-3.0, -6.0])
+
+
+def test_top_third_and_follow_keep_target_in_display_frame():
+    application = app()
+    panel = TrajectoryPanel()
+    point = np.array([1.0, 2.0, 3.0])
+    panel.set_display_frame("ned-to-enu")
+    panel.set_view("top")
+    assert panel.view_stack.currentWidget() is panel.gl_plot
+    panel.set_follow(True, "gt")
+    panel.set_frame(np.empty((0, 3)), np.empty((0, 3)), point, None)
+    center = panel.gl_plot.opts["center"]
+    np.testing.assert_allclose([center.x(), center.y(), center.z()], [2.0, 1.0, -3.0])
+    panel.set_view("third")
+    assert panel.view_stack.currentWidget() is panel.gl_plot
+    panel.set_view("xy")
+    panel.set_frame(np.empty((0, 3)), np.empty((0, 3)), None, None)
+    assert panel.follow_enabled()
+
+
+def test_top_and_third_accept_full_trajectory_refreshes():
+    application = app()
+    panel = TrajectoryPanel()
+    points = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]])
+    for view in ("top", "third"):
+        panel.set_view(view)
+        panel.set_full_trajectories(points, points)
+        panel.set_frame(points, points, points[-1], points[-1])
+        np.testing.assert_allclose(panel.full_gt_3d.pos, points)
+
+
+def test_trajectory_and_pointcloud_appearance_updates_existing_items():
+    application = app()
+    panel = TrajectoryPanel()
+    panel.set_color("gt", "#ff0000")
+    panel.set_color("corner", "#00ff00")
+    panel.set_line_style("gt", "dash")
+    panel.set_map_snapshot(np.array([[0.0, 0.0, 0.0]]), None, None)
+    assert panel.color_value("gt") == "#ff0000"
+    assert panel.line_style_value("gt") == "dash"
+    assert panel.gt_history_item.opts["pen"].style() == pg.QtCore.Qt.PenStyle.DashLine
+    np.testing.assert_allclose(panel._corner_chunks[0].color[:3], [0.0, 1.0, 0.0])
+
+
 def test_image_panel_accepts_bgr_frame():
     application = app()
     panel = ImagePanel()
@@ -154,6 +233,94 @@ def test_control_panel_exposes_custom_type_tsv_path():
     assert panel.custom_types_path.text() == "camera_types.tsv"
 
 
+def test_input_setup_cancel_restores_staged_values():
+    application = app()
+    panel = ControlPanel()
+    panel.gt_path.setText("original.tum")
+    panel.sync_mode.setCurrentText("auto")
+    dialog = InputSetupDialog(panel)
+    settings_events = []
+    panel.settingsChanged.connect(lambda: settings_events.append("changed"))
+
+    dialog.open_for_editing()
+    panel.gt_path.setText("draft.tum")
+    panel.sync_mode.setCurrentText("relative")
+    assert panel.changes_deferred
+    assert settings_events == []
+
+    dialog.reject()
+    assert panel.gt_path.text() == "original.tum"
+    assert panel.sync_mode.currentText() == "auto"
+    assert not panel.changes_deferred
+
+
+def test_input_setup_apply_emits_once_and_keeps_staged_values():
+    application = app()
+    panel = ControlPanel()
+    dialog = InputSetupDialog(panel)
+    applied = []
+    dialog.applyRequested.connect(lambda: applied.append(True))
+
+    dialog.open_for_editing()
+    panel.gt_path.setText("gt.tum")
+    dialog.apply_button.click()
+
+    assert applied == [True]
+    assert panel.gt_path.text() == "gt.tum"
+    assert not panel.changes_deferred
+
+
+def test_input_setup_force_reload_emits_separate_signal():
+    application = app()
+    panel = ControlPanel()
+    dialog = InputSetupDialog(panel)
+    requested = []
+    dialog.forceReloadRequested.connect(lambda: requested.append(True))
+
+    dialog.open_for_editing()
+    dialog.force_reload_button.click()
+
+    assert requested == [True]
+    assert not panel.changes_deferred
+
+
+def test_input_setup_requires_scan_and_supported_topic_for_bag():
+    application = app()
+    panel = ControlPanel()
+    dialog = InputSetupDialog(panel)
+    panel.bag_path.setText("/dataset/bag")
+    dialog.open_for_editing()
+    assert not dialog.apply_button.isEnabled()
+    assert not dialog.force_reload_button.isEnabled()
+    adapter = ImageTypeRegistry().get("sensor_msgs/msg/Image")
+    previews = [
+        BagTopicPreview("/odom", "nav_msgs/msg/Odometry", 4),
+        BagTopicPreview("/image", "sensor_msgs/msg/Image", 9, adapter),
+    ]
+    panel.set_topics([type("Topic", (), {"name": "/image", "message_type": "sensor_msgs/msg/Image", "adapter": adapter})()])
+    dialog.set_topic_preview("/dataset/bag", "", previews)
+    dialog.topic_preview.selectRow(0)
+    assert not dialog.apply_button.isEnabled()
+    dialog.topic_preview.selectRow(1)
+    assert dialog.apply_button.isEnabled()
+    assert dialog.force_reload_button.isEnabled()
+    dialog.reject()
+
+
+def test_input_summary_mirrors_loading_progress():
+    application = app()
+    panel = ControlPanel()
+    summary = InputSummaryBar()
+    panel.progressChanged.connect(summary.set_progress)
+
+    panel.begin_bag_progress()
+    panel.update_bag_progress(25, 100, 10 * 1024 * 1024)
+    assert summary.progress.isVisibleTo(summary)
+    assert summary.progress.value() == 25
+    assert "25 / 100" in summary.progress.format()
+    assert summary.cancel_button.isVisibleTo(summary)
+
+
 def test_control_panel_lists_and_locks_dataset_roots(tmp_path):
     application = app()
     registry = DatasetRegistry(tmp_path / "datasets.yaml")
@@ -191,6 +358,7 @@ def main_window_args():
         max_time_diff=0.05,
         preload_limit_mb=512,
         decoded_cache_limit_mb=512,
+        pcd_cache_limit_mb=256,
         custom_image_types=None,
         trajectory_view="xy",
         playback_mode="speed",
@@ -202,6 +370,10 @@ def main_window_args():
         est=None,
         bag=None,
         image_topic=None,
+        pcd_playback=None,
+        pcd_offset=0.0,
+        map_quality="auto",
+        map_max_points=2_000_000,
     )
 
 
@@ -220,6 +392,77 @@ def test_main_window_locks_all_actions_during_bag_loading():
     assert window.controls.bag_path.isEnabled()
     assert window.timeline.isEnabled()
     assert window.open_session_action.isEnabled()
+    window.close()
+
+
+def test_main_window_uses_compact_input_summary_instead_of_inline_controls():
+    application = app()
+    window = MainWindow(main_window_args())
+    central_layout = window.centralWidget().layout()
+
+    assert central_layout.itemAt(0).widget() is window.input_summary
+    assert window.controls.parentWidget() is window.input_setup_dialog
+    assert window.input_summary.summary.text().startswith("Dataset:")
+    window.close()
+
+
+def test_apply_and_load_uses_preselected_topic_and_queues_pcd(monkeypatch):
+    application = app()
+    window = MainWindow(main_window_args())
+    calls = []
+    monkeypatch.setattr(
+        window,
+        "_load_selected_topic",
+        lambda: calls.append("load"),
+    )
+    window.controls.bag_path.setText("/dataset/bag")
+    window.controls.pcd_path.setText("/results/playback")
+
+    window._apply_input_setup()
+
+    assert calls == ["load"]
+    assert window._pending_pcd_path == "/results/playback"
+    window.close()
+
+
+def test_force_reload_reloads_same_bag_and_pcd(monkeypatch):
+    application = app()
+    window = MainWindow(main_window_args())
+    calls = []
+    monkeypatch.setattr(window, "_load_selected_topic", lambda: calls.append("bag"))
+    monkeypatch.setattr(window, "_settings_changed", lambda: None)
+    window.controls.bag_path.setText("/dataset/bag")
+    window.controls.pcd_path.setText("/results/playback")
+    window.frame_source = SimpleNamespace(bag_path="/dataset/bag", topic=SimpleNamespace(name="/image"))
+    window.pcd_source = SimpleNamespace(metadata=SimpleNamespace(root=__import__("pathlib").Path("/results/playback")))
+
+    window._apply_input_setup(force_reload=True)
+
+    assert calls == ["bag"]
+    assert window._pending_pcd_path == "/results/playback"
+    window.close()
+
+
+def test_force_reload_releases_old_caches_before_starting(monkeypatch):
+    application = app()
+    window = MainWindow(main_window_args())
+    calls = []
+
+    class Cache:
+        def clear(self):
+            calls.append("clear")
+
+    window.frame_source = SimpleNamespace(serialized_cache=Cache())
+    window.decoded_cache = Cache()
+    window.pcd_cache = Cache()
+    monkeypatch.setattr(window, "_apply_input_setup", lambda force_reload=False: calls.append(force_reload))
+
+    window._force_reload_inputs()
+
+    assert calls.count("clear") == 3
+    assert calls[-1] is True
+    assert window.frame_source is None
+    assert window.pcd_cache is None
     window.close()
 
 

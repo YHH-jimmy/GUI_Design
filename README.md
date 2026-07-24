@@ -1,6 +1,8 @@
 # TUM + ROS2 Bag 影像同步比較 GUI
 
-這是一套獨立桌面研究工具，以 ROS2 bag 中選定影像 topic 的時間為播放主軸，同步比較 GT 與 Estimation TUM 軌跡。V1 顯示影像、XY 軌跡、已播放歷史、當前位置、時間差、平移誤差與累積統計。
+這是一套獨立桌面研究工具，以 ROS2 bag 影像或 LIO-SAM keyframe 為播放主軸，
+同步比較 GT 與 Estimation TUM 軌跡。除影像、軌跡與平移誤差統計外，也可逐幀累加
+Corner/Surf PCD，顯示 final-optimized 地圖形成過程。
 
 ## 支援環境
 
@@ -73,6 +75,10 @@ cd ~/ros2_ws/src/tum_bag_gui
   --max-time-diff 0.05 \
   --preload-limit-mb 512 \
   --decoded-cache-limit-mb 512 \
+  --pcd-playback /mnt/d/result/run/08_pointcloud/playback \
+  --pcd-cache-limit-mb 256 \
+  --map-quality auto \
+  --map-max-points 2000000 \
   --playback-mode speed \
   --playback-rate 5 \
   --frame-policy realtime-skip \
@@ -97,13 +103,14 @@ Profiler 完全選用；一般啟動不建立 profiler、不呼叫 profiling clo
 ./run_tum_bag_gui.sh --profile-level detailed
 ```
 
-只需要五類操作的總耗時彙整時可使用：
+只需要各類 expensive operation 的總耗時彙整時可使用：
 
 ```bash
 ./run_tum_bag_gui.sh --profile-level basic
 ```
 
-Profiler 涵蓋 image topic scan、frame index、image decode、TUM parse 與 Synchronizer construction。
+Profiler 涵蓋 image topic scan、frame index、image decode、TUM parse、Synchronizer
+construction，以及 PCD index load、keyframe read/transform 與 map rebuild。
 每次 detailed frame-index load 完成後會立即在 console 顯示 frames、total、average、median、P95、
 min、max、population std 與 throughput，並輸出：
 
@@ -158,7 +165,7 @@ timestamp tx ty tz qx qy qz qw
 
 parser 會略過空行與 `#` 註解，驗證欄位、有限浮點數、重複 timestamp，最後依 timestamp 排序。幾乎全部 quaternion 都是 `[0, 0, 0, 1]` 時標示為 position-only；V1 不計算 rotation error。
 
-影像時間優先採用有效 message header stamp，否則使用 bag record timestamp。所有來源先正規化到共同模式，再套用 GT、EST、Image offset：
+影像時間優先採用有效 message header stamp，否則使用 bag record timestamp。所有來源先正規化到共同模式，再套用 GT、EST、Image、PCD offset：
 
 - `absolute`：保留原始時間。
 - `relative`：各來源減去自己的第一筆時間。
@@ -198,7 +205,7 @@ message_type	payload_kind	data_field	encoding_field	width_field	height_field	ste
 my_camera_msgs/msg/JpegFrame	compressed	jpeg_data						capture_time_ns	ns	
 ```
 
-自製 `.msg` 所屬 package 必須先由 ROS2 workspace 建置並 source，使 `rosidl_runtime_py` 能取得該 message class。TSV 負責描述欄位，不會嘗試從 CDR bytes 猜測未知的 message schema。修改 TSV 後重新按 `Scan`，符合映射的自製 topic 就會出現在 Image topic 選單。
+自製 `.msg` 所屬 package 必須先由 ROS2 workspace 建置並 source，使 `rosidl_runtime_py` 能取得該 message class。TSV 負責描述欄位，不會嘗試從 CDR bytes 猜測未知的 message schema。修改 TSV 後重新按 `Scan Topics`，符合映射的自製 topic 就會出現在預覽清單。
 
 raw 解碼支援 `bgr8`、`rgb8`、`mono8`、`bgra8`、`rgba8`、`16UC1` 與 `mono16`；compressed bytes 支援 OpenCV 可解碼的 JPEG/PNG 等格式。灰階影像會轉為三通道顯示，保留原始亮度。
 
@@ -217,9 +224,78 @@ Alignment 選項：
 - `XY`：水平 X、垂直 Y。
 - `XZ`：水平 X、垂直 Z。
 - `YZ`：水平 Y、垂直 Z。
-- `XYZ`：可旋轉、平移與縮放的 OpenGL 3D 視圖。
+- `Free 3D`（CLI `xyz`）：可旋轉、平移與縮放的 OpenGL 3D 視圖。
+- `Top`：固定俯視的 OpenGL 3D 視圖。
+- `Third`：固定斜後方的 OpenGL 3D 視圖。
 
 所有視圖都包含完整 GT/EST、已播放 history、當前位置、起終點與 error line。切換視圖不會重建軌跡圖層，session 也會保存目前 view。
+
+`Display frame` 可選 `Native` 或 `NED to ENU (Z-up)`。後者只改變顯示座標，
+使用 `x_enu=y_ned`、`y_enu=x_ned`、`z_enu=-z_ned`，並同時套用 GT、EST、
+LIO trajectory、Corner 與 Surf；原始資料、同步及 alignment 結果不會被修改。
+session 會保存這項設定，舊 session 預設使用 `Native`。
+
+`Follow` 可選 `EST` 或 `GT`。2D 視圖維持目前 zoom 並將中心移到 target；3D
+視圖維持 distance，Top/Third 也會保留各自固定角度。只要使用者拖曳、旋轉、平移或
+滾輪縮放任一視圖，Follow 就會關閉，直到再次手動開啟。若該 frame 沒有 matched pose，
+會維持最後一個有效位置。
+
+GT、EST、Corner 與 Surf 都有獨立色票可選色。GT/EST 可在 2D 投影中選擇實線、虛線、
+點線或點畫線；OpenGL 3D 受 line strip 限制，線型仍以實線顯示，但顏色會同步。這些
+外觀設定會寫入 session。
+
+## Input Setup
+
+主視窗只保留一列輸入摘要與 `Input Setup` 按鈕，Dataset、GT/EST、ROS2 Bag、
+Image topic、Custom type TSV、PCD playback、同步 offset 與 cache 上限集中在
+獨立視窗管理。編輯期間設定不會立即影響目前播放內容：
+
+- `Cancel`：放棄草稿並恢復開啟視窗前的設定。
+- `Scan Topics`：只讀取 metadata 與 topic registry，不讀取影像 payload 或建立 frame index。
+- 預覽清單會列出所有 topic 的 type、message count、Raw/Compressed/Custom format 與支援狀態；只有 `Supported` 可選。
+- `Apply and Load`：有 Bag 時必須先 Scan 並選取一個 `Supported` topic，才建立影像 index 與載入 PCD；不會自動選第一個 topic。
+- `Force Reload`：先釋放舊的 image serialized/decoded cache、PCD cache 與累積地圖，再強制重讀影像 frame index 與 PCD playback；即使路徑未變也會執行。
+
+Bag 或 PCD 載入期間，主視窗摘要列會顯示進度與 `Cancel`，其他操作仍依載入鎖定
+規則停用。載入完成後摘要會顯示目前 Dataset、影像 topic/frame 數、PCD
+keyframe 數與同步模式。
+
+## LIO-SAM PCD Playback
+
+PCD playback 可由 GUI 的 `PCD playback` 選擇 `playback/`，或選擇其上一層
+`save_map` 輸出目錄。也可直接啟動：
+
+```bash
+./run_tum_bag_gui.sh \
+  --pcd-playback /mnt/d/result/run/08_pointcloud/playback \
+  --pcd-cache-limit-mb 256 \
+  --map-quality auto
+```
+
+載入器要求 `metadata.json`、`keyframes.csv`、`READY` 與 keyframe PCD 全部存在，
+並驗證連續 ID、非遞減 LiDAR timestamp、安全相對路徑及 CSV/PCD point count。
+支援 PCD v0.7 ASCII 與 binary，至少需要有限的 XYZ，intensity 可選；
+`binary_compressed` V1 不支援。
+
+有影像時由影像 normalized sync time 驅動，累加所有已到期 keyframe；只有 PCD
+時則由 LiDAR keyframe timestamp 驅動。拖曳時間軸會在 worker thread 重建
+`0..target`，Realtime skip 可略過畫面但不會漏加中間 keyframe。匯出 pose 定義為
+`T_map_keyframe`，顯示點的轉換順序固定為：
+
+```text
+p_display = T_alignment * T_map_keyframe * p_local
+```
+
+XYZ 視圖可切換 Corner、Surf 與 LIO trajectory，地圖品質可選 Auto、Full、
+0.1/0.2/0.5 m voxel。Auto 預設保留最多 2,000,000 顯示點，依序提高 voxel
+直到落入上限；Full 超限會停止並警告，避免 OOM。PCD LRU 預設 256 MB，與影像
+serialized/decoded cache 完全分離。`Use as EST` 會明確以 LIO pose 替換 Estimation；
+已有 EST 時會先詢問，不會自動覆寫。
+
+此播放顯示的是 save_map 匯出時的最終最佳化 pose，不保存 pose revision history，
+因此不會重現 loop closure 發生瞬間的地圖跳動。
+完整欄位契約見
+[`docs/pcd_playback_format.md`](docs/pcd_playback_format.md)。
 
 ## 記憶體與 Seek
 

@@ -19,6 +19,12 @@ def test_cli_accepts_evo_style_se3_alignment():
     assert args.custom_image_types == "types.tsv"
 
 
+def test_cli_accepts_top_and_third_trajectory_views():
+    parser = build_argument_parser()
+    assert parser.parse_args(["--trajectory-view", "top"]).trajectory_view == "top"
+    assert parser.parse_args(["--trajectory-view", "third"]).trajectory_view == "third"
+
+
 def test_profile_shorthand_resolves_to_detailed():
     parser = build_argument_parser()
     assert resolve_profile_level(parser.parse_args([])) is None
@@ -58,3 +64,25 @@ def test_cli_accepts_image_performance_controls():
     assert args.frame_policy == "every-frame"
     assert args.preview_scale == "quarter"
     assert args.decoded_cache_limit_mb == 768
+
+
+def test_cli_accepts_pcd_playback_controls():
+    args = build_argument_parser().parse_args(
+        [
+            "--pcd-playback",
+            "run/playback",
+            "--pcd-offset",
+            "-0.25",
+            "--pcd-cache-limit-mb",
+            "128",
+            "--map-quality",
+            "voxel-0.2",
+            "--map-max-points",
+            "750000",
+        ]
+    )
+    assert args.pcd_playback == "run/playback"
+    assert args.pcd_offset == -0.25
+    assert args.pcd_cache_limit_mb == 128
+    assert args.map_quality == "voxel-0.2"
+    assert args.map_max_points == 750000

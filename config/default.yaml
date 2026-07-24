@@ -5,15 +5,18 @@ files:
   bag: null
   image_topic: null
   custom_image_types: null
+  pcd_playback: null
 synchronization:
   mode: auto
   max_time_diff: 0.05
   gt_offset: 0.0
   estimation_offset: 0.0
   image_offset: 0.0
+  pcd_offset: 0.0
 trajectory:
   alignment: none
   view: xy
+  display_frame: native
 playback:
   mode: speed
   rate: 1.0
@@ -25,3 +28,12 @@ image:
 bag:
   preload_limit_mb: 512
   decoded_cache_limit_mb: 512
+pointcloud:
+  cache_limit_mb: 256
+  quality: auto
+  max_points: 2000000
+  point_size: 2.0
+  show_corner: true
+  show_surf: true
+  show_lio_trajectory: true
+  use_as_est: false

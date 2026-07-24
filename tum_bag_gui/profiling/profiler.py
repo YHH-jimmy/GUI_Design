@@ -20,6 +20,9 @@ OPERATION_NAMES = (
     "decode_image",
     "parse_tum_file",
     "synchronizer_construction",
+    "load_pcd_playback",
+    "pcd_keyframe_transform",
+    "map_rebuild",
 )
 
 

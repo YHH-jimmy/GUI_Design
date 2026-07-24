@@ -27,14 +27,20 @@
         "build_frame_source",
         "decode_image",
         "parse_tum_file",
-        "synchronizer_construction"
+        "synchronizer_construction",
+        "load_pcd_playback",
+        "pcd_keyframe_transform",
+        "map_rebuild"
       ],
       "properties": {
         "scan_image_topics": {"$ref": "#/$defs/operationStats"},
         "build_frame_source": {"$ref": "#/$defs/operationStats"},
         "decode_image": {"$ref": "#/$defs/operationStats"},
         "parse_tum_file": {"$ref": "#/$defs/operationStats"},
-        "synchronizer_construction": {"$ref": "#/$defs/operationStats"}
+        "synchronizer_construction": {"$ref": "#/$defs/operationStats"},
+        "load_pcd_playback": {"$ref": "#/$defs/operationStats"},
+        "pcd_keyframe_transform": {"$ref": "#/$defs/operationStats"},
+        "map_rebuild": {"$ref": "#/$defs/operationStats"}
       }
     },
     "build_frame_index_runs": {
