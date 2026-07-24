@@ -58,6 +58,7 @@ from .input_summary_bar import InputSummaryBar
 from .metrics_panel import MetricsPanel
 from .timeline_panel import TimelinePanel
 from .trajectory_panel import TrajectoryPanel
+from .scene_settings_dialog import SceneSettings
 
 if TYPE_CHECKING:
     from tum_bag_gui.profiling import PerformanceProfiler
@@ -1732,6 +1733,8 @@ class MainWindow(QMainWindow):
             estimation_color=self.trajectory_panel.color_value("estimation"),
             gt_line_style=self.trajectory_panel.line_style_value("gt"),
             estimation_line_style=self.trajectory_panel.line_style_value("estimation"),
+            gt_line_width=self.trajectory_panel.line_width_value("gt"),
+            estimation_line_width=self.trajectory_panel.line_width_value("estimation"),
             playback_mode=self.timeline.playback_mode_value(),
             playback_rate=self.timeline.rate.value(),
             playback_fps=float(self.timeline.fps_limit.value()),
@@ -1750,6 +1753,12 @@ class MainWindow(QMainWindow):
             pcd_as_est=self._pcd_as_est,
             corner_color=self.trajectory_panel.color_value("corner"),
             surf_color=self.trajectory_panel.color_value("surf"),
+            scene_background_color=self.trajectory_panel.scene_settings().background_color,
+            scene_grid_color=self.trajectory_panel.scene_settings().grid_color,
+            scene_grid_alpha=self.trajectory_panel.scene_settings().grid_alpha,
+            scene_grid_spacing=self.trajectory_panel.scene_settings().grid_spacing,
+            scene_grid_plane=self.trajectory_panel.scene_settings().grid_plane,
+            scene_grid_offset=self.trajectory_panel.scene_settings().grid_offset,
         )
 
     def _open_session_dialog(self) -> None:
@@ -1803,8 +1812,20 @@ class MainWindow(QMainWindow):
         self.trajectory_panel.set_color("estimation", config.estimation_color)
         self.trajectory_panel.set_line_style("gt", config.gt_line_style)
         self.trajectory_panel.set_line_style("estimation", config.estimation_line_style)
+        self.trajectory_panel.set_line_width("gt", config.gt_line_width)
+        self.trajectory_panel.set_line_width("estimation", config.estimation_line_width)
         self.trajectory_panel.set_color("corner", config.corner_color)
         self.trajectory_panel.set_color("surf", config.surf_color)
+        self.trajectory_panel.set_scene_settings(
+            SceneSettings(
+                background_color=config.scene_background_color,
+                grid_color=config.scene_grid_color,
+                grid_alpha=config.scene_grid_alpha,
+                grid_spacing=config.scene_grid_spacing,
+                grid_plane=config.scene_grid_plane,
+                grid_offset=config.scene_grid_offset,
+            )
+        )
         quality_index = self.trajectory_panel.map_quality.findData(config.map_quality)
         self.trajectory_panel.map_quality.setCurrentIndex(max(0, quality_index))
         self._map_max_points = config.map_max_points

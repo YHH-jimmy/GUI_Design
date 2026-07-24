@@ -29,6 +29,8 @@ class SessionConfig:
     estimation_color: str = "#4aa3ff"
     gt_line_style: str = "solid"
     estimation_line_style: str = "solid"
+    gt_line_width: float = 1.0
+    estimation_line_width: float = 1.0
     playback_mode: str = "speed"
     playback_rate: float = 1.0
     playback_fps: float = 60.0
@@ -47,6 +49,12 @@ class SessionConfig:
     pcd_as_est: bool = False
     corner_color: str = "#ffa62b"
     surf_color: str = "#26d0e8"
+    scene_background_color: str = "#171a1f"
+    scene_grid_color: str = "#77808c"
+    scene_grid_alpha: float = 0.35
+    scene_grid_spacing: float | None = None
+    scene_grid_plane: str = "xy"
+    scene_grid_offset: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +85,8 @@ class SessionConfig:
                 "estimation_color": self.estimation_color,
                 "gt_line_style": self.gt_line_style,
                 "estimation_line_style": self.estimation_line_style,
+                "gt_line_width": self.gt_line_width,
+                "estimation_line_width": self.estimation_line_width,
             },
             "playback": {
                 "mode": self.playback_mode,
@@ -102,6 +112,14 @@ class SessionConfig:
                 "corner_color": self.corner_color,
                 "surf_color": self.surf_color,
             },
+            "scene": {
+                "background_color": self.scene_background_color,
+                "grid_color": self.scene_grid_color,
+                "grid_alpha": self.scene_grid_alpha,
+                "grid_spacing": self.scene_grid_spacing,
+                "grid_plane": self.scene_grid_plane,
+                "grid_offset": self.scene_grid_offset,
+            },
         }
 
     @classmethod
@@ -115,6 +133,7 @@ class SessionConfig:
         image = data.get("image") or {}
         bag_settings = data.get("bag") or {}
         pointcloud = data.get("pointcloud") or {}
+        scene = data.get("scene") or {}
         config = cls(
             gt=files.get("gt"),
             estimation=files.get("estimation"),
@@ -137,6 +156,8 @@ class SessionConfig:
             estimation_color=str(trajectory.get("estimation_color", "#4aa3ff")),
             gt_line_style=str(trajectory.get("gt_line_style", "solid")),
             estimation_line_style=str(trajectory.get("estimation_line_style", "solid")),
+            gt_line_width=float(trajectory.get("gt_line_width", 1.0)),
+            estimation_line_width=float(trajectory.get("estimation_line_width", 1.0)),
             playback_mode=str(playback.get("mode", "speed")),
             playback_rate=float(playback.get("rate", 1.0)),
             playback_fps=float(playback.get("fps_limit", 60.0)),
@@ -157,6 +178,16 @@ class SessionConfig:
             pcd_as_est=bool(pointcloud.get("use_as_est", False)),
             corner_color=str(pointcloud.get("corner_color", "#ffa62b")),
             surf_color=str(pointcloud.get("surf_color", "#26d0e8")),
+            scene_background_color=str(scene.get("background_color", "#171a1f")),
+            scene_grid_color=str(scene.get("grid_color", "#77808c")),
+            scene_grid_alpha=float(scene.get("grid_alpha", 0.35)),
+            scene_grid_spacing=(
+                None
+                if scene.get("grid_spacing") is None
+                else float(scene.get("grid_spacing"))
+            ),
+            scene_grid_plane=str(scene.get("grid_plane", "xy")),
+            scene_grid_offset=float(scene.get("grid_offset", 0.0)),
         )
         if config.sync_mode not in {"auto", "absolute", "relative"}:
             raise ValueError(f"Invalid synchronization mode: {config.sync_mode}")
@@ -170,7 +201,16 @@ class SessionConfig:
             raise ValueError(f"Invalid follow target: {config.follow_target}")
         if config.gt_line_style not in {"solid", "dash", "dot", "dash-dot"} or config.estimation_line_style not in {"solid", "dash", "dot", "dash-dot"}:
             raise ValueError("Invalid trajectory line style")
-        for color in (config.gt_color, config.estimation_color, config.corner_color, config.surf_color):
+        if not 1.0 <= config.gt_line_width <= 12.0 or not 1.0 <= config.estimation_line_width <= 12.0:
+            raise ValueError("Invalid trajectory line width")
+        for color in (
+            config.gt_color,
+            config.estimation_color,
+            config.corner_color,
+            config.surf_color,
+            config.scene_background_color,
+            config.scene_grid_color,
+        ):
             if not re.fullmatch(r"#[0-9A-Fa-f]{6}", color):
                 raise ValueError(f"Invalid appearance color: {color}")
         if config.playback_mode not in {"speed", "fps", "max"}:
@@ -187,6 +227,12 @@ class SessionConfig:
             "voxel-0.5",
         }:
             raise ValueError(f"Invalid map quality: {config.map_quality}")
+        if (
+            not 0.0 <= config.scene_grid_alpha <= 1.0
+            or config.scene_grid_spacing is not None and config.scene_grid_spacing <= 0.0
+            or config.scene_grid_plane not in {"xy", "xz", "yz"}
+        ):
+            raise ValueError("Invalid 3D scene settings")
         if (
             config.max_time_diff < 0
             or config.playback_rate <= 0

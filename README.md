@@ -87,6 +87,12 @@ cd ~/ros2_ws/src/tum_bag_gui
 
 所有 CLI 參數皆可省略，會開啟空白 GUI。`--session session.yaml` 可載入工作階段；完整參數請執行 `./run_tum_bag_gui.sh --help`。
 
+## 啟動畫面
+
+一般 GUI 啟動時會先顯示 TUM Bag GUI 封面與細進度條，再檢查 OpenGL、ROS 與其他必要 Python 模組，並於背景載入主視窗。也就是說，正常啟動仍會做環境檢查，但封面會先出現；檢查失敗時會顯示可理解的錯誤。需要完整的終端環境報告時請明確執行 `./run_tum_bag_gui.sh --check`。啟動過快時封面至少保留約一秒；Bag 或 PCD 的實際背景讀取則在主視窗出現後，以摘要列的真實進度與 Cancel 控制顯示。封面資產位於 `tum_bag_gui/assets/tum_bag_gui_cover.png`。
+
+在 Trajectory 面板的 `Scene...` 可設定 3D 背景色、Grid 顏色與透明度、Auto 或固定格距、XY/XZ/YZ Grid 平面與 offset；這些選項會保存在 YAML session。
+
 ## Performance Profiler
 
 Profiler 完全選用；一般啟動不建立 profiler、不呼叫 profiling clock，也不產生 performance 檔案：

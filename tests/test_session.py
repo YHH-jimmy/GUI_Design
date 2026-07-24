@@ -17,6 +17,14 @@ def test_session_round_trip(tmp_path):
         display_frame="ned-to-enu",
         follow_enabled=True,
         follow_target="gt",
+        gt_line_width=4.0,
+        estimation_line_width=2.5,
+        scene_background_color="#111111",
+        scene_grid_color="#eeeeee",
+        scene_grid_alpha=0.5,
+        scene_grid_spacing=2.0,
+        scene_grid_plane="xz",
+        scene_grid_offset=1.5,
         playback_mode="fps",
         playback_rate=7.5,
         playback_fps=120.0,
@@ -53,6 +61,8 @@ def test_old_session_uses_new_playback_defaults(tmp_path):
     assert loaded.display_frame == "native"
     assert not loaded.follow_enabled
     assert loaded.follow_target == "estimation"
+    assert loaded.gt_line_width == 1.0
+    assert loaded.estimation_line_width == 1.0
 
 
 def test_invalid_session_version(tmp_path):

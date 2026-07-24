@@ -83,18 +83,9 @@ if [[ "${1:-}" == "--help" ]]; then
   exit 0
 fi
 
-if [[ -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
-  echo "Missing Qt graphical display. Start WSLg or export DISPLAY before launching."
-  exit 1
-fi
-for module in PySide6 pyqtgraph OpenGL numpy cv2 rclpy rosbag2_py cv_bridge; do
-  if ! python3 -c "import ${module}" >/dev/null 2>&1; then
-    echo "Missing Python module ${module}. Run ./install_dependencies.sh."
-    exit 1
-  fi
-done
-
 exec > >(tee -a "${LOG_FILE}") 2>&1
 echo "Starting TUM Bag GUI on ${platform}"
 echo "Log: ${LOG_FILE}"
+# Normal startup deliberately skips the expensive module/display probes.  Qt creates
+# the splash immediately; --check remains the explicit full environment diagnostic.
 python3 -m tum_bag_gui.main "$@"

@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 from .utils.logging_utils import configure_logging
+from .utils.runtime_checks import missing_gui_modules
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
@@ -103,18 +104,65 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Unable to start performance profiler: {exc}") from exc
 
     try:
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import QElapsedTimer, QTimer
+        from PySide6.QtWidgets import QApplication, QMessageBox
     except ImportError as exc:
         raise SystemExit(
             "PySide6 is not installed. Run ./install_dependencies.sh, then retry."
         ) from exc
-    from .gui.main_window import MainWindow
-
     app = QApplication(sys.argv[:1])
     app.setApplicationName("TUM Bag GUI")
-    window = MainWindow(args, profiler=profiler)
+    from .gui.splash import (
+        create_startup_splash,
+        remaining_splash_duration_ms,
+        set_startup_progress,
+    )
+
+    splash_timer = QElapsedTimer()
+    splash_timer.start()
+    splash, splash_progress = create_startup_splash(app)
+    set_startup_progress(app, splash_progress, 20)
+    try:
+        # Keep the cover visible while doing the same dependency checks that the
+        # launcher traditionally performed before opening the GUI.
+        missing = missing_gui_modules(
+            lambda index, total: set_startup_progress(
+                app,
+                splash_progress,
+                20 + int(45 * index / total),
+            )
+        )
+        if missing:
+            module_list = ", ".join(missing)
+            raise RuntimeError(
+                f"Missing Python module(s): {module_list}. "
+                "Run ./install_dependencies.sh, then retry."
+            )
+
+        # MainWindow imports OpenGL and ROS-backed widgets after the splash is visible.
+        from .gui.main_window import MainWindow
+
+        set_startup_progress(app, splash_progress, 70)
+        window = MainWindow(args, profiler=profiler)
+    except Exception as exc:
+        splash.close()
+        QMessageBox.critical(
+            None,
+            "TUM Bag GUI could not start",
+            f"{exc}\n\nRun ./run_tum_bag_gui.sh --check for a complete environment report.",
+        )
+        if profiler is not None:
+            profiler.finalize()
+        return 1
     window.resize(1440, 900)
-    window.show()
+    set_startup_progress(app, splash_progress, 90)
+
+    def show_main_window() -> None:
+        splash_progress.setValue(100)
+        window.show()
+        splash.finish(window)
+
+    QTimer.singleShot(remaining_splash_duration_ms(splash_timer.elapsed()), show_main_window)
     try:
         return app.exec()
     finally:

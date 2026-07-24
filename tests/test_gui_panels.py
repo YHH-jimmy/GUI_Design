@@ -5,6 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
 import pyqtgraph as pg
+import pytest
 from PySide6.QtWidgets import QApplication, QFileDialog
 
 from tum_bag_gui.gui.control_panel import ControlPanel
@@ -15,6 +16,8 @@ from tum_bag_gui.gui.input_summary_bar import InputSummaryBar
 from tum_bag_gui.gui.main_window import MainWindow
 from tum_bag_gui.gui.timeline_panel import TimelinePanel
 from tum_bag_gui.gui.trajectory_panel import TrajectoryPanel
+from tum_bag_gui.gui.splash import create_startup_splash, set_startup_progress
+from tum_bag_gui.gui.scene_settings_dialog import SceneSettings
 from tum_bag_gui.bag.frame_index import DecodedFrameCache
 from tum_bag_gui.bag.custom_types import ImageTypeRegistry
 from tum_bag_gui.bag.topic_scanner import BagTopicPreview
@@ -64,6 +67,17 @@ def test_timeline_supports_custom_speed_fps_max_and_preview():
     assert not panel.fps_limit.isVisibleTo(panel)
     panel.preview_scale.setCurrentIndex(panel.preview_scale.findData("quarter"))
     assert panel.preview_scale_value() == "quarter"
+
+
+def test_startup_splash_displays_thin_progress_bar():
+    application = app()
+    splash, progress = create_startup_splash(application)
+    set_startup_progress(application, progress, 55)
+    assert splash.pixmap().isNull() is False
+    assert progress.parent() is splash
+    assert progress.value() == 55
+    assert progress.height() == 5
+    splash.close()
 
 
 def test_trajectory_items_are_updated_in_place():
@@ -184,11 +198,38 @@ def test_trajectory_and_pointcloud_appearance_updates_existing_items():
     panel.set_color("gt", "#ff0000")
     panel.set_color("corner", "#00ff00")
     panel.set_line_style("gt", "dash")
+    panel.set_line_width("gt", 5.0)
     panel.set_map_snapshot(np.array([[0.0, 0.0, 0.0]]), None, None)
     assert panel.color_value("gt") == "#ff0000"
     assert panel.line_style_value("gt") == "dash"
+    assert panel.line_width_value("gt") == 5.0
+    assert panel.full_gt_item.opts["pen"].widthF() == 5.0
+    assert panel.gt_history_item.opts["pen"].widthF() == 7.0
+    assert panel.full_gt_3d.width == 5.0
+    assert panel.gt_history_3d.width == 7.0
+    assert panel.full_gt_width_3d.size == 5.0
+    assert panel.gt_history_width_3d.size == 7.0
     assert panel.gt_history_item.opts["pen"].style() == pg.QtCore.Qt.PenStyle.DashLine
     np.testing.assert_allclose(panel._corner_chunks[0].color[:3], [0.0, 1.0, 0.0])
+
+
+def test_3d_scene_settings_update_grid_and_are_retained():
+    application = app()
+    panel = TrajectoryPanel()
+    settings = SceneSettings(
+        background_color="#101010",
+        grid_color="#ff0000",
+        grid_alpha=0.5,
+        grid_spacing=2.0,
+        grid_plane="xz",
+        grid_offset=1.0,
+    )
+    panel.set_scene_settings(settings)
+    assert panel.scene_settings() == settings
+    color = panel.gl_grid.color()
+    assert color.redF() == 1.0
+    assert color.alphaF() == pytest.approx(0.5, abs=1e-4)
+    assert panel.gl_grid.spacing() == [2, 2, 1]
 
 
 def test_image_panel_accepts_bgr_frame():

@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .scene_settings_dialog import SceneSettings, SceneSettingsDialog
+
 
 VIEW_AXES = {
     "xy": (0, 1, "X", "Y"),
@@ -31,6 +33,7 @@ class TrajectoryPanel(QWidget):
     mapSettingsChanged = Signal()
     usePcdAsEstRequested = Signal()
     appearanceChanged = Signal()
+    sceneSettingsChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -57,6 +60,8 @@ class TrajectoryPanel(QWidget):
             "corner": "#ffa62b",
             "surf": "#26d0e8",
         }
+        self._line_widths = {"gt": 1.0, "estimation": 1.0}
+        self._scene_settings = SceneSettings()
 
         controls = QHBoxLayout()
         controls.addWidget(QLabel("View"))
@@ -98,9 +103,11 @@ class TrajectoryPanel(QWidget):
         appearance_controls.addWidget(QLabel("GT"))
         self.gt_color_button = self._color_button("gt", appearance_controls)
         self.gt_line_style = self._line_style_selector(appearance_controls)
+        self.gt_line_width = self._line_width_selector(appearance_controls)
         appearance_controls.addWidget(QLabel("EST"))
         self.estimation_color_button = self._color_button("estimation", appearance_controls)
         self.estimation_line_style = self._line_style_selector(appearance_controls)
+        self.estimation_line_width = self._line_width_selector(appearance_controls)
         appearance_controls.addStretch(1)
 
         map_controls = QHBoxLayout()
@@ -126,6 +133,10 @@ class TrajectoryPanel(QWidget):
         self.map_point_size.setValue(2.0)
         self.map_point_size.setSingleStep(0.5)
         map_controls.addWidget(self.map_point_size)
+        self.scene_settings_button = QPushButton("Scene...")
+        self.scene_settings_button.setToolTip("Configure the 3D background and grid")
+        self.scene_settings_button.clicked.connect(self._open_scene_settings)
+        map_controls.addWidget(self.scene_settings_button)
         self.use_as_est_button = QPushButton("Use as EST")
         self.use_as_est_button.setEnabled(False)
         self.use_as_est_button.clicked.connect(self.usePcdAsEstRequested)
@@ -168,10 +179,17 @@ class TrajectoryPanel(QWidget):
         self.gl_axis.setSize(5, 5, 5)
         self.gl_plot.addItem(self.gl_grid)
         self.gl_plot.addItem(self.gl_axis)
+        self._apply_scene_settings()
         self.full_gt_3d = self._line_3d(self._gl_color("gt", 0.55), 1)
         self.full_est_3d = self._line_3d(self._gl_color("estimation", 0.55), 1)
         self.gt_history_3d = self._line_3d(self._gl_color("gt"), 3)
         self.est_history_3d = self._line_3d(self._gl_color("estimation"), 3)
+        # Some OpenGL drivers clamp GL line width to one pixel.  These point layers
+        # preserve a visible user-selected width in the 3D PCD view.
+        self.full_gt_width_3d = self._scatter_3d(self._gl_color("gt", 0.55), 1)
+        self.full_est_width_3d = self._scatter_3d(self._gl_color("estimation", 0.55), 1)
+        self.gt_history_width_3d = self._scatter_3d(self._gl_color("gt"), 3)
+        self.est_history_width_3d = self._scatter_3d(self._gl_color("estimation"), 3)
         self.error_3d = self._line_3d((1.0, 0.36, 0.36, 1.0), 2)
         self.gt_current_3d = self._scatter_3d(self._gl_color("gt"), 10)
         self.est_current_3d = self._scatter_3d(self._gl_color("estimation"), 10)
@@ -210,6 +228,8 @@ class TrajectoryPanel(QWidget):
         self.follow.toggled.connect(self._follow_toggled)
         self.gt_line_style.currentIndexChanged.connect(self._apply_appearance)
         self.estimation_line_style.currentIndexChanged.connect(self._apply_appearance)
+        self.gt_line_width.valueChanged.connect(self._line_width_changed)
+        self.estimation_line_width.valueChanged.connect(self._line_width_changed)
         self._apply_appearance()
         self.set_view("xy")
 
@@ -261,6 +281,21 @@ class TrajectoryPanel(QWidget):
         layout.addWidget(selector)
         return selector
 
+    @staticmethod
+    def _line_width_selector(layout: QHBoxLayout) -> QDoubleSpinBox:
+        selector = QDoubleSpinBox()
+        selector.setRange(1.0, 12.0)
+        selector.setValue(1.0)
+        selector.setSingleStep(0.5)
+        selector.setDecimals(1)
+        selector.setSuffix(" px")
+        selector.setToolTip(
+            "GT/EST full trajectory width in both 2D and 3D views; "
+            "the active playback history is 2 px thicker"
+        )
+        layout.addWidget(selector)
+        return selector
+
     def _choose_color(self, name: str) -> None:
         color = QColorDialog.getColor(QColor(self._colors[name]), self, f"Select {name} color")
         if color.isValid():
@@ -297,16 +332,74 @@ class TrajectoryPanel(QWidget):
             raise ValueError(f"Invalid trajectory line style: {value}")
         selector.setCurrentIndex(index)
 
+    def line_width_value(self, name: str) -> float:
+        if name not in self._line_widths:
+            raise ValueError(f"Unknown trajectory: {name}")
+        return self._line_widths[name]
+
+    def set_line_width(self, name: str, value: float) -> None:
+        if name not in self._line_widths or not 1.0 <= float(value) <= 12.0:
+            raise ValueError(f"Invalid trajectory line width: {name}={value}")
+        selector = self.gt_line_width if name == "gt" else self.estimation_line_width
+        selector.setValue(float(value))
+
+    def _line_width_changed(self) -> None:
+        self._line_widths["gt"] = self.gt_line_width.value()
+        self._line_widths["estimation"] = self.estimation_line_width.value()
+        self._apply_appearance()
+        self.appearanceChanged.emit()
+
+    def scene_settings(self) -> SceneSettings:
+        return self._scene_settings
+
+    def set_scene_settings(self, settings: SceneSettings) -> None:
+        if (
+            not QColor(settings.background_color).isValid()
+            or not QColor(settings.grid_color).isValid()
+            or not 0.0 <= settings.grid_alpha <= 1.0
+            or (settings.grid_spacing is not None and settings.grid_spacing <= 0.0)
+            or settings.grid_plane not in {"xy", "xz", "yz"}
+        ):
+            raise ValueError("Invalid 3D scene settings")
+        self._scene_settings = settings
+        self._apply_scene_settings()
+        self.sceneSettingsChanged.emit()
+
+    def _open_scene_settings(self) -> None:
+        dialog = SceneSettingsDialog(self._scene_settings, self)
+        if dialog.exec():
+            self.set_scene_settings(dialog.settings())
+
+    def _apply_scene_settings(self) -> None:
+        self.gl_plot.setBackgroundColor(self._scene_settings.background_color)
+        color = QColor(self._scene_settings.grid_color)
+        color.setAlphaF(self._scene_settings.grid_alpha)
+        self.gl_grid.setColor(color)
+        bounds = self._scene_bounds()
+        self._update_grid_geometry(*(bounds or (None, None)))
+
     def _apply_appearance(self) -> None:
         for name, full_item, history_item, full_3d, history_3d, current_3d, current_2d in (
             ("gt", self.full_gt_item, self.gt_history_item, self.full_gt_3d, self.gt_history_3d, self.gt_current_3d, self.gt_current_item),
             ("estimation", self.full_est_item, self.est_history_item, self.full_est_3d, self.est_history_3d, self.est_current_3d, self.est_current_item),
         ):
             style = self.gt_line_style.currentData() if name == "gt" else self.estimation_line_style.currentData()
-            full_item.setPen(pg.mkPen(self._colors[name], width=1, style=style))
-            history_item.setPen(pg.mkPen(self._colors[name], width=3, style=style))
-            full_3d.setData(color=self._gl_color(name, 0.55))
-            history_3d.setData(color=self._gl_color(name))
+            width = self._line_widths[name]
+            full_item.setPen(pg.mkPen(self._colors[name], width=width, style=style))
+            history_width = width + 2.0
+            history_item.setPen(pg.mkPen(self._colors[name], width=history_width, style=style))
+            full_3d.setData(color=self._gl_color(name, 0.55), width=width)
+            history_3d.setData(color=self._gl_color(name), width=history_width)
+            full_width_3d = (
+                self.full_gt_width_3d if name == "gt" else self.full_est_width_3d
+            )
+            history_width_3d = (
+                self.gt_history_width_3d
+                if name == "gt"
+                else self.est_history_width_3d
+            )
+            full_width_3d.setData(color=self._gl_color(name, 0.55), size=width)
+            history_width_3d.setData(color=self._gl_color(name), size=history_width)
             current_3d.setData(color=self._gl_color(name))
             current_2d.setSymbolBrush(self._colors[name])
         for item in self._corner_chunks:
@@ -547,7 +640,15 @@ class TrajectoryPanel(QWidget):
         self.full_gt_3d.setData(
             pos=self._display_positions(self._full_gt).astype(np.float32, copy=False)
         )
+        self.full_gt_width_3d.setData(
+            pos=self._display_positions(self._full_gt).astype(np.float32, copy=False)
+        )
         self.full_est_3d.setData(
+            pos=self._display_positions(self._full_estimation).astype(
+                np.float32, copy=False
+            )
+        )
+        self.full_est_width_3d.setData(
             pos=self._display_positions(self._full_estimation).astype(
                 np.float32, copy=False
             )
@@ -557,7 +658,17 @@ class TrajectoryPanel(QWidget):
                 np.float32, copy=False
             )
         )
+        self.gt_history_width_3d.setData(
+            pos=self._display_positions(self._gt_history).astype(
+                np.float32, copy=False
+            )
+        )
         self.est_history_3d.setData(
+            pos=self._display_positions(self._estimation_history).astype(
+                np.float32, copy=False
+            )
+        )
+        self.est_history_width_3d.setData(
             pos=self._display_positions(self._estimation_history).astype(
                 np.float32, copy=False
             )
@@ -697,27 +808,15 @@ class TrajectoryPanel(QWidget):
             self.plot.enableAutoRange()
 
     def _auto_range_3d(self) -> None:
-        arrays = (
-            self._full_gt,
-            self._full_estimation,
-            self._lio_trajectory,
-            self._map_corner,
-            self._map_surf,
-        )
-        bounds = [self._display_bounds(points) for points in arrays if len(points)]
-        if not bounds:
+        bounds = self._scene_bounds()
+        if bounds is None:
+            self._update_grid_geometry()
             return
-        minimum = np.min(np.vstack([value[0] for value in bounds]), axis=0)
-        maximum = np.max(np.vstack([value[1] for value in bounds]), axis=0)
+        minimum, maximum = bounds
         center = (minimum + maximum) * 0.5
         span = float(np.max(maximum - minimum))
         distance = max(5.0, span * 1.8)
-        grid_size = max(10.0, span * 1.2)
-        spacing = max(0.1, 10.0 ** np.floor(np.log10(grid_size / 10.0)))
-        self.gl_grid.resetTransform()
-        self.gl_grid.setSize(grid_size, grid_size, 1)
-        self.gl_grid.setSpacing(spacing, spacing, 1)
-        self.gl_grid.translate(float(center[0]), float(center[1]), float(minimum[2]))
+        self._update_grid_geometry(minimum, maximum)
         self._programmatic_camera_update = True
         try:
             kwargs = {"pos": QVector3D(float(center[0]), float(center[1]), float(center[2])), "distance": distance}
@@ -728,6 +827,48 @@ class TrajectoryPanel(QWidget):
             self.gl_plot.setCameraPosition(**kwargs)
         finally:
             self._programmatic_camera_update = False
+
+    def _scene_bounds(self) -> tuple[np.ndarray, np.ndarray] | None:
+        arrays = (
+            self._full_gt,
+            self._full_estimation,
+            self._lio_trajectory,
+            self._map_corner,
+            self._map_surf,
+        )
+        bounds = [self._display_bounds(points) for points in arrays if len(points)]
+        if not bounds:
+            return None
+        minimum = np.min(np.vstack([value[0] for value in bounds]), axis=0)
+        maximum = np.max(np.vstack([value[1] for value in bounds]), axis=0)
+        return minimum, maximum
+
+    def _update_grid_geometry(
+        self,
+        minimum: np.ndarray | None = None,
+        maximum: np.ndarray | None = None,
+    ) -> None:
+        if minimum is None or maximum is None:
+            minimum = np.asarray([-10.0, -10.0, -10.0])
+            maximum = np.asarray([10.0, 10.0, 10.0])
+        center = (minimum + maximum) * 0.5
+        grid_size = max(10.0, float(np.max(maximum - minimum)) * 1.2)
+        spacing = self._scene_settings.grid_spacing
+        if spacing is None:
+            spacing = max(0.1, 10.0 ** np.floor(np.log10(grid_size / 10.0)))
+        self.gl_grid.resetTransform()
+        self.gl_grid.setSize(grid_size, grid_size, 1)
+        self.gl_grid.setSpacing(spacing, spacing, 1)
+        plane = self._scene_settings.grid_plane
+        if plane == "xz":
+            self.gl_grid.rotate(90, 1, 0, 0)
+            position = (center[0], minimum[1] + self._scene_settings.grid_offset, center[2])
+        elif plane == "yz":
+            self.gl_grid.rotate(90, 0, 1, 0)
+            position = (minimum[0] + self._scene_settings.grid_offset, center[1], center[2])
+        else:
+            position = (center[0], center[1], minimum[2] + self._scene_settings.grid_offset)
+        self.gl_grid.translate(*map(float, position))
 
     def _display_bounds(self, points: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         minimum = np.min(points, axis=0)
@@ -740,13 +881,13 @@ class TrajectoryPanel(QWidget):
         )
 
     def _apply_visibility(self) -> None:
-        for item in (self.full_gt_item, self.full_gt_3d):
+        for item in (self.full_gt_item, self.full_gt_3d, self.full_gt_width_3d):
             item.setVisible(self.show_full_gt.isChecked())
-        for item in (self.full_est_item, self.full_est_3d):
+        for item in (self.full_est_item, self.full_est_3d, self.full_est_width_3d):
             item.setVisible(self.show_full_est.isChecked())
-        for item in (self.gt_history_item, self.gt_history_3d):
+        for item in (self.gt_history_item, self.gt_history_3d, self.gt_history_width_3d):
             item.setVisible(self.show_gt_history.isChecked())
-        for item in (self.est_history_item, self.est_history_3d):
+        for item in (self.est_history_item, self.est_history_3d, self.est_history_width_3d):
             item.setVisible(self.show_est_history.isChecked())
         for item in (self.error_item, self.error_3d):
             item.setVisible(self.show_error.isChecked())
