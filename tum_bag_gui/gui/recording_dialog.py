@@ -26,6 +26,7 @@ from tum_bag_gui.core.recording import (
     MIB,
     MemoryProbeResult,
     RecordingSettings,
+    even_frame_size,
     estimate_recording_memory,
     probe_recording_memory,
 )
@@ -56,6 +57,8 @@ class RecordingDialog(QDialog):
             max_workers=1, thread_name_prefix="recording-memory"
         )
         self._future: Future[MemoryProbeResult] | None = None
+        self._future_generation = 0
+        self._probe_generation = 0
         self._probe_passed = False
 
         default_dir = Path(
@@ -100,6 +103,9 @@ class RecordingDialog(QDialog):
         self.overlay.setChecked(True)
 
         estimate = estimate_recording_memory(width, height)
+        self.resolution_label = QLabel(
+            f"{width} x {height} (3D viewport)"
+        )
         self.memory_summary = QLabel(
             f"Estimated recorder RAM: {_size_text(estimate.total_bytes)} "
             f"(3-frame queue: {_size_text(estimate.queue_bytes)})"
@@ -112,7 +118,7 @@ class RecordingDialog(QDialog):
         form = QFormLayout()
         form.addRow("Output", output_row)
         form.addRow("Range", self.range_mode)
-        form.addRow("Resolution", QLabel(f"{width} x {height} (3D viewport)"))
+        form.addRow("Resolution", self.resolution_label)
         form.addRow("Output FPS", self.fps)
         form.addRow("Playback speed", self.speed)
         form.addRow("Video quality", self.quality)
@@ -155,6 +161,7 @@ class RecordingDialog(QDialog):
         self.check_button.setEnabled(False)
         self.memory_result.setText("Allocating and touching recorder RAM...")
         estimate = estimate_recording_memory(self._width, self._height)
+        self._future_generation = self._probe_generation
         self._future = self._executor.submit(self._probe_function, estimate)
         QTimer.singleShot(50, self._poll_memory_check)
 
@@ -167,6 +174,11 @@ class RecordingDialog(QDialog):
         future = self._future
         self._future = None
         self.check_button.setEnabled(True)
+        if self._future_generation != self._probe_generation:
+            self.memory_result.setText(
+                "Viewport size changed; run Check Memory again"
+            )
+            return
         try:
             result = future.result()
         except Exception as exc:
@@ -184,6 +196,27 @@ class RecordingDialog(QDialog):
             result.allocation_succeeded and result.status in {"safe", "warning"}
         )
         self.start_button.setEnabled(self._probe_passed)
+
+    def set_frame_size(self, width: int, height: int) -> None:
+        width, height = even_frame_size(width, height)
+        if (width, height) == (self._width, self._height):
+            return
+        self._width = width
+        self._height = height
+        self._probe_generation += 1
+        self._probe_passed = False
+        self.start_button.setEnabled(False)
+        estimate = estimate_recording_memory(width, height)
+        self.resolution_label.setText(
+            f"{width} x {height} (3D viewport)"
+        )
+        self.memory_summary.setText(
+            f"Estimated recorder RAM: {_size_text(estimate.total_bytes)} "
+            f"(3-frame queue: {_size_text(estimate.queue_bytes)})"
+        )
+        self.memory_result.setText(
+            "Viewport size changed; run Check Memory again"
+        )
 
     def settings(self) -> RecordingSettings:
         if not self._probe_passed:

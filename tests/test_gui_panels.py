@@ -8,7 +8,9 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtCore import QSettings
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow
 
 from tum_bag_gui.gui.control_panel import ControlPanel
 from tum_bag_gui.gui.dataset_dialog import DatasetManagerDialog
@@ -18,6 +20,7 @@ from tum_bag_gui.gui.input_summary_bar import InputSummaryBar
 from tum_bag_gui.gui.main_window import MainWindow
 from tum_bag_gui.gui.recording_dialog import RecordingDialog
 from tum_bag_gui.gui.timeline_panel import TimelinePanel
+from tum_bag_gui.gui.trajectory_dock import TrajectoryDockWidget
 from tum_bag_gui.gui.trajectory_panel import TrajectoryPanel
 from tum_bag_gui.gui.splash import create_startup_splash, set_startup_progress
 from tum_bag_gui.gui.scene_settings_dialog import SceneSettings
@@ -125,6 +128,10 @@ def test_recording_dialog_requires_successful_memory_probe(tmp_path, monkeypatch
     assert settings.output_path == (tmp_path / "capture.mp4").resolve()
     assert settings.quality == "compact"
     assert settings.camera_mode == "follow-estimation"
+    dialog.set_frame_size(1280, 720)
+    assert not dialog.start_button.isEnabled()
+    assert dialog.resolution_label.text().startswith("1280 x 720")
+    assert "run Check Memory again" in dialog.memory_result.text()
     dialog.reject()
 
 
@@ -154,6 +161,86 @@ def test_trajectory_items_are_updated_in_place():
     x_data, y_data = panel.full_gt_item.getData()
     np.testing.assert_allclose(x_data, [0.0, 1.0])
     np.testing.assert_allclose(y_data, [0.0, 2.0])
+
+
+def test_trajectory_dock_floats_and_close_redocks_same_panel():
+    application = app()
+    host = QMainWindow()
+    panel = TrajectoryPanel()
+    dock = TrajectoryDockWidget(panel, host)
+    host.addDockWidget(pg.QtCore.Qt.DockWidgetArea.RightDockWidgetArea, dock)
+    host.show()
+    application.processEvents()
+    dock.request_floating(True)
+    application.processEvents()
+    assert dock.isFloating()
+    assert dock.widget() is panel
+    assert dock.windowType() == pg.QtCore.Qt.WindowType.Window
+    assert not (
+        dock.windowFlags()
+        & pg.QtCore.Qt.WindowType.FramelessWindowHint
+    )
+    dock.close()
+    application.processEvents()
+    assert not dock.isFloating()
+    assert dock.widget() is panel
+    dock.allow_close()
+    host.close()
+
+
+def test_trajectory_dock_recording_lock_blocks_float_and_restores_features():
+    application = app()
+    host = QMainWindow()
+    panel = TrajectoryPanel()
+    dock = TrajectoryDockWidget(panel, host)
+    host.addDockWidget(pg.QtCore.Qt.DockWidgetArea.RightDockWidgetArea, dock)
+    original_features = dock.features()
+    dock.set_recording_locked(True)
+    dock.request_floating(True)
+    assert not dock.isFloating()
+    assert (
+        dock.features()
+        == dock.DockWidgetFeature.NoDockWidgetFeatures
+    )
+    dock.set_recording_locked(False)
+    assert dock.features() == original_features
+    dock.allow_close()
+    host.close()
+
+
+def test_opengl_refresh_reuses_existing_map_chunks():
+    application = app()
+    panel = TrajectoryPanel()
+    points = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]])
+    panel.set_view("xyz")
+    panel.set_map_snapshot(points, points, points)
+    corner_item = panel._corner_chunks[0]
+    panel.refresh_opengl_context()
+    assert panel._corner_chunks[0] is corner_item
+    np.testing.assert_allclose(corner_item.pos, points)
+
+
+def test_trajectory_panel_saves_current_3d_view_as_png(
+    tmp_path,
+    monkeypatch,
+):
+    application = app()
+    panel = TrajectoryPanel()
+    image = QImage(64, 48, QImage.Format.Format_RGBA8888)
+    image.fill(QColor("#123456"))
+    monkeypatch.setattr(
+        panel,
+        "capture_3d_image",
+        lambda width, height: image,
+    )
+    saved = []
+    panel.screenshotSaved.connect(saved.append)
+    output = panel.save_3d_screenshot(tmp_path / "point_cloud")
+    assert output == (tmp_path / "point_cloud.png").resolve()
+    assert output.is_file()
+    loaded = QImage(str(output))
+    assert (loaded.width(), loaded.height()) == (64, 48)
+    assert saved == [str(output)]
 
 
 def test_trajectory_projection_views_map_expected_axes():
@@ -517,6 +604,7 @@ def test_main_window_locks_all_actions_during_bag_loading():
     assert not window.timeline.isEnabled()
     assert not window.trajectory_panel.isEnabled()
     assert not window.open_session_action.isEnabled()
+    assert not window.float_trajectory_action.isEnabled()
     assert not window.about_action.isEnabled()
     assert window.exit_action.isEnabled()
     window._set_bag_busy(False)
@@ -524,6 +612,34 @@ def test_main_window_locks_all_actions_during_bag_loading():
     assert window.timeline.isEnabled()
     assert window.open_session_action.isEnabled()
     window.close()
+
+
+def test_main_window_persists_trajectory_float_state(tmp_path):
+    application = app()
+    settings = QSettings(
+        str(tmp_path / "window.ini"),
+        QSettings.Format.IniFormat,
+    )
+    window = MainWindow(main_window_args(), window_settings=settings)
+    window.show()
+    application.processEvents()
+    window.float_trajectory_action.setChecked(True)
+    application.processEvents()
+    assert window.trajectory_dock.isFloating()
+    assert window.trajectory_dock.widget() is window.trajectory_panel
+    window._save_trajectory_window_state()
+    assert settings.value(
+        "trajectory_dock/floating",
+        type=bool,
+    )
+    window.close()
+    restored = MainWindow(main_window_args(), window_settings=settings)
+    restored.show()
+    application.processEvents()
+    assert restored.trajectory_dock.isFloating()
+    assert restored.float_trajectory_action.isChecked()
+    restored.trajectory_dock.setFloating(False)
+    restored.close()
 
 
 def test_main_window_uses_compact_input_summary_instead_of_inline_controls():

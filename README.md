@@ -236,6 +236,10 @@ Alignment 選項：
 
 所有視圖都包含完整 GT/EST、已播放 history、當前位置、起終點與 error line。切換視圖不會重建軌跡圖層，session 也會保存目前 view。
 
+主選單 `View → Float trajectory view` 或 Trajectory 標題列的浮動按鈕可將整個面板彈出，視窗可自由移動、縮放與最大化；關閉浮動視窗會自動放回主視窗。程式只搬移同一個 OpenGL 場景，不複製 PCD/cache。浮動位置與大小使用本機 QSettings 保存，不寫入 session；錄影期間會鎖定視窗尺寸與 Dock 狀態。
+
+在 `Free 3D`、`Top` 或 `Third` 的 Point Cloud 畫面按右鍵，可選擇 `Save screenshot...`，將目前視角、Corner/Surf、GT/EST/LIO、格線、背景與使用者外觀設定保存為 PNG。Launcher 的預設位置為專案 `screenshots/`，實際輸出位置仍可在儲存對話框中修改。
+
 `Display frame` 可選 `Native` 或 `NED to ENU (Z-up)`。後者只改變顯示座標，
 使用 `x_enu=y_ned`、`y_enu=x_ned`、`z_enu=-z_ned`，並同時套用 GT、EST、
 LIO trajectory、Corner 與 Surf；原始資料、同步及 alignment 結果不會被修改。

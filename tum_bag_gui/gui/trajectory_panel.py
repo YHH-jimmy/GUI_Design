@@ -1,3 +1,7 @@
+from datetime import datetime
+import os
+from pathlib import Path
+
 import numpy as np
 import pyqtgraph as pg
 import pyqtgraph.opengl as gl
@@ -8,8 +12,11 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
+    QMenu,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -41,6 +48,7 @@ class TrajectoryPanel(QWidget):
     usePcdAsEstRequested = Signal()
     appearanceChanged = Signal()
     sceneSettingsChanged = Signal()
+    screenshotSaved = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -61,6 +69,7 @@ class TrajectoryPanel(QWidget):
         self.current_view = "xy"
         self._follow_last_position: np.ndarray | None = None
         self._programmatic_camera_update = False
+        self._recording_locked = False
         self._colors = {
             "gt": DEFAULT_GT_COLOR,
             "estimation": DEFAULT_ESTIMATION_COLOR,
@@ -177,6 +186,12 @@ class TrajectoryPanel(QWidget):
         self.gl_plot = gl.GLViewWidget()
         self.gl_plot.setBackgroundColor("#171a1f")
         self.gl_plot.setCameraPosition(distance=20, elevation=25, azimuth=45)
+        self.gl_plot.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.gl_plot.customContextMenuRequested.connect(
+            self._open_3d_context_menu
+        )
         self.plot.viewport().installEventFilter(self)
         self.gl_plot.installEventFilter(self)
         self.gl_grid = gl.GLGridItem()
@@ -267,6 +282,55 @@ class TrajectoryPanel(QWidget):
             )
         return image.convertToFormat(QImage.Format.Format_RGBA8888)
 
+    def _open_3d_context_menu(self, position) -> None:
+        menu = QMenu(self.gl_plot)
+        save_action = menu.addAction("Save screenshot...")
+        save_action.triggered.connect(self._choose_3d_screenshot_path)
+        menu.exec(self.gl_plot.mapToGlobal(position))
+
+    def _choose_3d_screenshot_path(self) -> None:
+        output_dir = Path(
+            os.environ.get(
+                "TUM_BAG_GUI_SCREENSHOT_DIR",
+                str(Path.cwd() / "screenshots"),
+            )
+        ).expanduser()
+        default_name = (
+            "point_cloud_"
+            f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+        )
+        filename, _selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Save 3D screenshot",
+            str(output_dir / default_name),
+            "PNG image (*.png)",
+        )
+        if not filename:
+            return
+        try:
+            self.save_3d_screenshot(filename)
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Screenshot failed",
+                str(exc),
+            )
+
+    def save_3d_screenshot(self, path: str | Path) -> Path:
+        output_path = Path(path).expanduser()
+        if output_path.suffix.lower() != ".png":
+            output_path = output_path.with_suffix(".png")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        width, height = self.recording_frame_size()
+        image = self.capture_3d_image(width, height)
+        if not image.save(str(output_path), "PNG"):
+            raise RuntimeError(
+                f"Unable to save 3D screenshot: {output_path}"
+            )
+        resolved = output_path.resolve()
+        self.screenshotSaved.emit(str(resolved))
+        return resolved
+
     def camera_snapshot(self) -> dict:
         center = self.gl_plot.opts["center"]
         return {
@@ -310,6 +374,40 @@ class TrajectoryPanel(QWidget):
             },
         }
 
+    def refresh_opengl_context(self) -> None:
+        camera = self.camera_snapshot()
+        self._apply_scene_settings()
+        self._apply_appearance()
+        self._refresh_3d()
+        self._set_cloud_chunks(
+            self._corner_chunks,
+            self._map_corner,
+            self._gl_color("corner", 0.9),
+            0,
+        )
+        self._set_cloud_chunks(
+            self._surf_chunks,
+            self._map_surf,
+            self._gl_color("surf", 0.65),
+            0,
+        )
+        self._apply_visibility()
+        self.restore_camera_snapshot(camera)
+
+    def restore_camera_snapshot(self, camera: dict) -> None:
+        self._programmatic_camera_update = True
+        try:
+            self.gl_plot.setCameraPosition(
+                pos=QVector3D(*camera["center"]),
+                distance=camera["distance"],
+                elevation=camera["elevation"],
+                azimuth=camera["azimuth"],
+            )
+            self.gl_plot.opts["fov"] = camera["fov"]
+            self.gl_plot.update()
+        finally:
+            self._programmatic_camera_update = False
+
     def begin_recording_lock(self, camera_mode: str = "fixed") -> dict:
         if camera_mode not in {"fixed", "follow-estimation", "follow-gt"}:
             raise ValueError(f"Unsupported recording camera mode: {camera_mode}")
@@ -333,9 +431,11 @@ class TrajectoryPanel(QWidget):
             self.set_follow(True, target)
         for widget in controls:
             widget.setEnabled(False)
+        self._recording_locked = True
         return state
 
     def end_recording_lock(self, state: dict) -> None:
+        self._recording_locked = False
         for widget, enabled in zip(
             self._recording_control_widgets(),
             state["enabled"],
@@ -352,19 +452,7 @@ class TrajectoryPanel(QWidget):
         self.follow.blockSignals(False)
         self.follow_target.blockSignals(False)
         self.auto_range.blockSignals(False)
-        camera = state["camera"]
-        self._programmatic_camera_update = True
-        try:
-            self.gl_plot.setCameraPosition(
-                pos=QVector3D(*camera["center"]),
-                distance=camera["distance"],
-                elevation=camera["elevation"],
-                azimuth=camera["azimuth"],
-            )
-            self.gl_plot.opts["fov"] = camera["fov"]
-            self.gl_plot.update()
-        finally:
-            self._programmatic_camera_update = False
+        self.restore_camera_snapshot(state["camera"])
 
     def _recording_control_widgets(self) -> tuple[QWidget, ...]:
         return (
@@ -396,6 +484,17 @@ class TrajectoryPanel(QWidget):
         )
 
     def eventFilter(self, watched, event) -> bool:
+        if self._recording_locked and watched in {
+            self.plot.viewport(),
+            self.gl_plot,
+        }:
+            if event.type() in {
+                QEvent.Type.Wheel,
+                QEvent.Type.MouseMove,
+                QEvent.Type.MouseButtonPress,
+                QEvent.Type.MouseButtonRelease,
+            }:
+                return True
         if watched in {self.plot.viewport(), self.gl_plot} and not self._programmatic_camera_update:
             event_type = event.type()
             manual = event_type == QEvent.Type.Wheel

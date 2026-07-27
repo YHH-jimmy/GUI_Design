@@ -40,6 +40,7 @@ set -u
 export PYTHONPATH="${SCRIPT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 export TUM_BAG_GUI_PROFILE_DIR="${SCRIPT_DIR}/logs/performance"
 export TUM_BAG_GUI_RECORD_DIR="${SCRIPT_DIR}/record_video"
+export TUM_BAG_GUI_SCREENSHOT_DIR="${SCRIPT_DIR}/screenshots"
 
 platform="Linux"
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then

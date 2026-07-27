@@ -104,12 +104,15 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"Unable to start performance profiler: {exc}") from exc
 
     try:
-        from PySide6.QtCore import QElapsedTimer, QTimer
+        from PySide6.QtCore import QElapsedTimer, Qt, QTimer
         from PySide6.QtWidgets import QApplication, QMessageBox
     except ImportError as exc:
         raise SystemExit(
             "PySide6 is not installed. Run ./install_dependencies.sh, then retry."
         ) from exc
+    # Floating the trajectory dock may recreate the native window and its
+    # QOpenGLWidget context. Sharing keeps pyqtgraph shaders and textures valid.
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv[:1])
     app.setApplicationName("TUM Bag GUI")
     from .gui.splash import (
