@@ -6,6 +6,17 @@
 
 跨平台原生版本尚未進入實作；待 WSL 版主要功能、操作流程、設定格式與測試介面穩定後再開始，避免同時維護兩套仍持續變動的平台行為。
 
+## Recording Evolution
+
+目前 3D 錄影使用 OpenGL viewport 的原生解析度。後續增加：
+
+- `Current / 720p / 1080p / 1440p / 4K` 輸出解析度，穩定後再開放偶數寬高的 Custom。
+- 使用 OpenGL offscreen framebuffer 直接以目標解析度 render，不以低解析度畫面放大冒充。
+- 可選擇依輸出解析度縮放 GT/EST 線寬、point size 與 overlay。
+- 保持 camera 構圖並依輸出 aspect ratio 擴展視野；不靜默裁切。
+- 解析度變更後強制重新執行 RAM probe；4K 顯示 GPU、RAM、編碼時間與檔案大小警告。
+- 啟動前檢查 framebuffer/texture 上限；不支援時停用該解析度並提供原因。
+
 ## Cross-Platform Direction
 
 目標是在 Windows 與 Linux 原生執行 GUI，不要求主機安裝完整 ROS2。現有 ROS2 backend 保留作為相容模式，新增平台無關的 Bag backend interface。

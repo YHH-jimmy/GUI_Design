@@ -122,6 +122,7 @@ install_system_dependencies() {
   log_step "Installing system and ROS2 dependencies"
   run_as_root apt-get install -y \
     curl \
+    ffmpeg \
     software-properties-common \
     python3-colcon-common-extensions \
     python3-numpy \
@@ -220,8 +221,9 @@ import tum_bag_gui
 print(f"Dependency import check passed (tum_bag_gui {tum_bag_gui.__version__}).")
 PY
   python3 -m tum_bag_gui.main --help >/dev/null
+  command -v ffmpeg >/dev/null
   bash -n "${SCRIPT_DIR}/run_tum_bag_gui.sh"
-  pass "Python imports, CLI, and launcher syntax"
+  pass "Python imports, FFmpeg, CLI, and launcher syntax"
 
   if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
     pass "Graphical display environment"
@@ -234,6 +236,7 @@ check_environment() {
   local failed=0
   local required_packages=(
     curl
+    ffmpeg
     software-properties-common
     python3-colcon-common-extensions
     python3-numpy

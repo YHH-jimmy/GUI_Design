@@ -2,7 +2,7 @@ import numpy as np
 import pyqtgraph as pg
 import pyqtgraph.opengl as gl
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QColor, QVector3D
+from PySide6.QtGui import QColor, QImage, QVector3D
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -243,6 +243,157 @@ class TrajectoryPanel(QWidget):
     @staticmethod
     def _is_3d_view(view: str) -> bool:
         return view in {"xyz", "top", "third"}
+
+    def is_3d_view(self) -> bool:
+        return self._is_3d_view(self.current_view)
+
+    def recording_frame_size(self) -> tuple[int, int]:
+        ratio = float(self.gl_plot.devicePixelRatioF())
+        width = max(2, int(self.gl_plot.width() * ratio))
+        height = max(2, int(self.gl_plot.height() * ratio))
+        return width // 2 * 2, height // 2 * 2
+
+    def capture_3d_image(self, width: int, height: int) -> QImage:
+        self.gl_plot.update()
+        image = self.gl_plot.grabFramebuffer()
+        if image.isNull():
+            raise RuntimeError("OpenGL framebuffer capture returned an empty image")
+        if image.width() != width or image.height() != height:
+            image = image.scaled(
+                width,
+                height,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        return image.convertToFormat(QImage.Format.Format_RGBA8888)
+
+    def camera_snapshot(self) -> dict:
+        center = self.gl_plot.opts["center"]
+        return {
+            "view": self.current_view,
+            "center": [center.x(), center.y(), center.z()],
+            "distance": float(self.gl_plot.opts["distance"]),
+            "elevation": float(self.gl_plot.opts["elevation"]),
+            "azimuth": float(self.gl_plot.opts["azimuth"]),
+            "fov": float(self.gl_plot.opts["fov"]),
+        }
+
+    def appearance_snapshot(self) -> dict:
+        scene = self._scene_settings
+        return {
+            "colors": dict(self._colors),
+            "line_widths": dict(self._line_widths),
+            "line_styles": {
+                "gt": self.line_style_value("gt"),
+                "estimation": self.line_style_value("estimation"),
+            },
+            "point_size": float(self.map_point_size.value()),
+            "display_frame": self.display_frame_value(),
+            "map_quality": self.map_quality_value(),
+            "visibility": {
+                "full_gt": self.show_full_gt.isChecked(),
+                "full_estimation": self.show_full_est.isChecked(),
+                "gt_history": self.show_gt_history.isChecked(),
+                "estimation_history": self.show_est_history.isChecked(),
+                "error": self.show_error.isChecked(),
+                "corner": self.show_corner.isChecked(),
+                "surf": self.show_surf.isChecked(),
+                "lio_trajectory": self.show_lio_trajectory.isChecked(),
+            },
+            "scene": {
+                "background_color": scene.background_color,
+                "grid_color": scene.grid_color,
+                "grid_alpha": scene.grid_alpha,
+                "grid_spacing": scene.grid_spacing,
+                "grid_plane": scene.grid_plane,
+                "grid_offset": scene.grid_offset,
+            },
+        }
+
+    def begin_recording_lock(self, camera_mode: str = "fixed") -> dict:
+        if camera_mode not in {"fixed", "follow-estimation", "follow-gt"}:
+            raise ValueError(f"Unsupported recording camera mode: {camera_mode}")
+        controls = self._recording_control_widgets()
+        state = {
+            "follow": self.follow.isChecked(),
+            "follow_target": self.follow_target_value(),
+            "auto_range": self.auto_range.isChecked(),
+            "camera": self.camera_snapshot(),
+            "enabled": [widget.isEnabled() for widget in controls],
+        }
+        self.auto_range.setChecked(False)
+        if camera_mode == "fixed":
+            self.follow.setChecked(False)
+        else:
+            target = (
+                "estimation"
+                if camera_mode == "follow-estimation"
+                else "gt"
+            )
+            self.set_follow(True, target)
+        for widget in controls:
+            widget.setEnabled(False)
+        return state
+
+    def end_recording_lock(self, state: dict) -> None:
+        for widget, enabled in zip(
+            self._recording_control_widgets(),
+            state["enabled"],
+        ):
+            widget.setEnabled(enabled)
+        self.follow.blockSignals(True)
+        self.follow_target.blockSignals(True)
+        self.auto_range.blockSignals(True)
+        self.follow_target.setCurrentIndex(
+            self.follow_target.findData(state["follow_target"])
+        )
+        self.follow.setChecked(bool(state["follow"]))
+        self.auto_range.setChecked(bool(state["auto_range"]))
+        self.follow.blockSignals(False)
+        self.follow_target.blockSignals(False)
+        self.auto_range.blockSignals(False)
+        camera = state["camera"]
+        self._programmatic_camera_update = True
+        try:
+            self.gl_plot.setCameraPosition(
+                pos=QVector3D(*camera["center"]),
+                distance=camera["distance"],
+                elevation=camera["elevation"],
+                azimuth=camera["azimuth"],
+            )
+            self.gl_plot.opts["fov"] = camera["fov"]
+            self.gl_plot.update()
+        finally:
+            self._programmatic_camera_update = False
+
+    def _recording_control_widgets(self) -> tuple[QWidget, ...]:
+        return (
+            self.view_selector,
+            self.follow,
+            self.follow_target,
+            self.display_frame,
+            self.show_full_gt,
+            self.show_full_est,
+            self.show_gt_history,
+            self.show_est_history,
+            self.show_error,
+            self.auto_range,
+            self.gt_color_button,
+            self.gt_line_style,
+            self.gt_line_width,
+            self.estimation_color_button,
+            self.estimation_line_style,
+            self.estimation_line_width,
+            self.show_corner,
+            self.show_surf,
+            self.show_lio_trajectory,
+            self.corner_color_button,
+            self.surf_color_button,
+            self.map_quality,
+            self.map_point_size,
+            self.scene_settings_button,
+            self.use_as_est_button,
+        )
 
     def eventFilter(self, watched, event) -> bool:
         if watched in {self.plot.viewport(), self.gl_plot} and not self._programmatic_camera_update:

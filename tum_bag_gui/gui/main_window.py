@@ -1,4 +1,5 @@
 import logging
+from dataclasses import dataclass
 import time
 import traceback
 from pathlib import Path
@@ -6,11 +7,13 @@ from threading import Event
 from typing import TYPE_CHECKING, Callable
 
 import numpy as np
-from PySide6.QtCore import QObject, QRunnable, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QFileDialog,
     QMainWindow,
     QMessageBox,
+    QProgressDialog,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -37,6 +40,15 @@ from tum_bag_gui.core.playback_controller import (
     realtime_target_index,
     target_playback_fps,
 )
+from tum_bag_gui.core.recording import (
+    FfmpegVideoWriter,
+    RecordingSettings,
+    ffmpeg_path,
+    recording_frame_count,
+    recording_source_index,
+    settings_to_dict,
+    write_recording_metadata,
+)
 from tum_bag_gui.core.session import SessionConfig, load_session, save_session
 from tum_bag_gui.core.synchronizer import Synchronizer
 from tum_bag_gui.pcd import (
@@ -56,6 +68,7 @@ from .image_panel import ImagePanel
 from .input_setup_dialog import InputSetupDialog
 from .input_summary_bar import InputSummaryBar
 from .metrics_panel import MetricsPanel
+from .recording_dialog import RecordingDialog
 from .timeline_panel import TimelinePanel
 from .trajectory_panel import TrajectoryPanel
 from .scene_settings_dialog import SceneSettings
@@ -64,6 +77,26 @@ if TYPE_CHECKING:
     from tum_bag_gui.profiling import PerformanceProfiler
 
 LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class RecordingRun:
+    settings: RecordingSettings
+    writer: FfmpegVideoWriter
+    start_index: int
+    end_index: int
+    total_frames: int
+    original_index: int
+    camera: dict
+    appearance: dict
+    lock_state: dict
+    progress: QProgressDialog
+    next_frame: int = 0
+    prepared_frame: int = -1
+    prepared_source_index: int = -1
+    finishing: bool = False
+    cancelled: bool = False
+    failure: str | None = None
 
 
 class WorkerSignals(QObject):
@@ -163,10 +196,14 @@ class MainWindow(QMainWindow):
         self._playback_times = np.empty(0, dtype=np.float64)
         self._playback_anchor_index = 0
         self._playback_anchor_ns = 0
+        self._recording_run: RecordingRun | None = None
         self.thread_pool = QThreadPool.globalInstance()
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.timeout.connect(self._advance_playback)
+        self.recording_timer = QTimer(self)
+        self.recording_timer.setSingleShot(True)
+        self.recording_timer.timeout.connect(self._recording_tick)
 
         self.controls = ControlPanel()
         self.input_setup_dialog = InputSetupDialog(self.controls, self)
@@ -210,6 +247,14 @@ class MainWindow(QMainWindow):
         )
         file_menu.addSeparator()
         self.exit_action = file_menu.addAction("Exit", self.close)
+        recording_menu = self.menuBar().addMenu("Recording")
+        self.record_3d_action = recording_menu.addAction(
+            "Record 3D playback...", self._open_recording_dialog
+        )
+        self.cancel_recording_action = recording_menu.addAction(
+            "Cancel recording", self._cancel_recording
+        )
+        self.cancel_recording_action.setEnabled(False)
         help_menu = self.menuBar().addMenu("Help")
         self.about_action = help_menu.addAction("About", self._show_about)
 
@@ -438,6 +483,7 @@ class MainWindow(QMainWindow):
             self.open_session_action,
             self.save_session_action,
             self.save_session_as_action,
+            self.record_3d_action,
             self.about_action,
         ):
             action.setEnabled(not busy)
@@ -1287,6 +1333,9 @@ class MainWindow(QMainWindow):
             self._awaiting_map_keyframe = None
             self._pause()
             LOGGER.error("Unable to rebuild PCD map:\n%s", details)
+            if self._recording_run is not None:
+                self._abort_recording(message)
+                return
             QMessageBox.critical(self, "PCD map failed", message)
 
         self._run_worker(operation, completed, failed=failed)
@@ -1717,6 +1766,325 @@ class MainWindow(QMainWindow):
         if self.frame_source is not None:
             self._request_image(self.current_index)
 
+    def _open_recording_dialog(self) -> None:
+        if self._recording_run is not None or self._bag_busy:
+            return
+        if self.synchronizer is None or self._master_count() == 0:
+            QMessageBox.warning(
+                self, "Nothing to record", "Load a trajectory or PCD timeline first."
+            )
+            return
+        if not self.trajectory_panel.is_3d_view():
+            QMessageBox.warning(
+                self,
+                "3D view required",
+                "Select Free 3D, Top, or Third before starting a recording.",
+            )
+            return
+        executable = ffmpeg_path()
+        if executable is None:
+            QMessageBox.warning(
+                self,
+                "FFmpeg is unavailable",
+                "3D recording requires FFmpeg. Run ./install_dependencies.sh first.",
+            )
+            return
+        width, height = self.trajectory_panel.recording_frame_size()
+        dialog = RecordingDialog(
+            width,
+            height,
+            self.current_index,
+            parent=self,
+        )
+        if not dialog.exec():
+            return
+        try:
+            settings = dialog.settings()
+        except Exception as exc:
+            QMessageBox.warning(self, "Invalid recording settings", str(exc))
+            return
+        if settings.output_path.exists():
+            answer = QMessageBox.question(
+                self,
+                "Replace video",
+                f"Replace the existing video?\n{settings.output_path}",
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        self._start_recording(settings, executable)
+
+    def _start_recording(
+        self,
+        settings: RecordingSettings,
+        executable: str,
+    ) -> None:
+        self._pause()
+        start_index = (
+            0 if settings.range_mode == "full" else self.current_index
+        )
+        end_index = self._master_count() - 1
+        start_time = float(self._playback_times[start_index])
+        end_time = float(self._playback_times[end_index])
+        total_frames = recording_frame_count(
+            start_time,
+            end_time,
+            settings.fps,
+            settings.playback_speed,
+        )
+        writer = FfmpegVideoWriter(settings, executable=executable)
+        try:
+            writer.start()
+        except Exception as exc:
+            QMessageBox.critical(self, "Unable to start recording", str(exc))
+            return
+        appearance = self.trajectory_panel.appearance_snapshot()
+        lock_state = self.trajectory_panel.begin_recording_lock(
+            settings.camera_mode
+        )
+        camera = self.trajectory_panel.camera_snapshot()
+        progress = QProgressDialog(
+            "Preparing 3D recording...",
+            "Cancel",
+            0,
+            total_frames,
+            self,
+        )
+        progress.setWindowTitle("Recording 3D playback")
+        progress.setWindowModality(Qt.WindowModality.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.canceled.connect(self._cancel_recording)
+        progress.setValue(0)
+        self._recording_run = RecordingRun(
+            settings=settings,
+            writer=writer,
+            start_index=start_index,
+            end_index=end_index,
+            total_frames=total_frames,
+            original_index=self.current_index,
+            camera=camera,
+            appearance=appearance,
+            lock_state=lock_state,
+            progress=progress,
+        )
+        self._set_recording_busy(True)
+        self.statusBar().showMessage(
+            f"Recording {total_frames:,} frames to {settings.output_path}"
+        )
+        self.recording_timer.start(0)
+
+    def _set_recording_busy(self, busy: bool) -> None:
+        for widget in (
+            self.controls,
+            self.input_summary,
+            self.image_panel,
+            self.metrics_panel,
+            self.timeline,
+        ):
+            widget.setEnabled(not busy)
+        for action in (
+            self.open_session_action,
+            self.save_session_action,
+            self.save_session_as_action,
+            self.record_3d_action,
+            self.about_action,
+        ):
+            action.setEnabled(not busy)
+        self.cancel_recording_action.setEnabled(busy)
+
+    def _recording_source_index(self, run: RecordingRun) -> int:
+        return recording_source_index(
+            self._playback_times,
+            run.start_index,
+            run.end_index,
+            run.next_frame,
+            run.total_frames,
+            run.settings.fps,
+            run.settings.playback_speed,
+        )
+
+    def _recording_tick(self) -> None:
+        run = self._recording_run
+        if run is None:
+            return
+        if run.cancelled:
+            if run.writer.done:
+                if run.failure:
+                    self._finish_recording(error=run.failure)
+                else:
+                    self._finish_recording(cancelled=True)
+            else:
+                self.recording_timer.start(20)
+            return
+        if run.writer.done and run.writer.error:
+            self._finish_recording(error=run.writer.error)
+            return
+        if run.finishing:
+            if run.writer.done:
+                if run.writer.error:
+                    self._finish_recording(error=run.writer.error)
+                else:
+                    self._finish_recording()
+            else:
+                run.progress.setLabelText("Finalizing MP4...")
+                self.recording_timer.start(20)
+            return
+        if run.next_frame >= run.total_frames:
+            run.finishing = True
+            run.writer.request_finish()
+            self.recording_timer.start(20)
+            return
+        if run.writer.pending_frames >= run.writer.queue_frames:
+            run.progress.setLabelText(
+                f"Encoding frame {run.next_frame:,} / {run.total_frames:,}"
+            )
+            self.recording_timer.start(5)
+            return
+        if run.prepared_frame != run.next_frame:
+            source_index = self._recording_source_index(run)
+            run.prepared_frame = run.next_frame
+            run.prepared_source_index = source_index
+            self.current_index = source_index
+            self._update_sync_views(source_index)
+        source_index = run.prepared_source_index
+        if self.map_accumulator is not None and self.synchronizer is not None:
+            target = self.synchronizer.pcd_keyframe_at(source_index)
+            if target != self._map_displayed_keyframe:
+                if target != self._map_desired_keyframe:
+                    self._request_map_for_frame(source_index)
+                elif self._map_active_generation is None:
+                    self._start_map_worker()
+                run.progress.setLabelText(
+                    f"Building map for frame {run.next_frame + 1:,} / "
+                    f"{run.total_frames:,}"
+                )
+                self.recording_timer.start(10)
+                return
+        QTimer.singleShot(0, self._capture_recording_frame)
+
+    def _capture_recording_frame(self) -> None:
+        run = self._recording_run
+        if run is None or run.cancelled or run.finishing:
+            return
+        try:
+            image = self.trajectory_panel.capture_3d_image(
+                run.settings.width,
+                run.settings.height,
+            )
+            if run.settings.show_overlay:
+                painter = QPainter(image)
+                try:
+                    painter.fillRect(
+                        12,
+                        12,
+                        max(1, min(image.width() - 24, 430)),
+                        38,
+                        QColor(0, 0, 0, 170),
+                    )
+                    painter.setPen(QColor("#ffffff"))
+                    sync_time = float(
+                        self._playback_times[run.prepared_source_index]
+                    )
+                    painter.drawText(
+                        22,
+                        37,
+                        f"Frame {run.prepared_source_index + 1}  "
+                        f"Time {sync_time:.6f} s",
+                    )
+                finally:
+                    painter.end()
+            frame = bytes(image.constBits()[: image.sizeInBytes()])
+            submitted = run.writer.try_submit(frame)
+        except Exception as exc:
+            self._abort_recording(str(exc))
+            return
+        if not submitted:
+            self.recording_timer.start(5)
+            return
+        run.next_frame += 1
+        run.prepared_frame = -1
+        run.prepared_source_index = -1
+        run.progress.setValue(run.next_frame)
+        run.progress.setLabelText(
+            f"Rendered {run.next_frame:,} / {run.total_frames:,} frames "
+            f"(encoder queue {run.writer.pending_frames}/{run.writer.queue_frames})"
+        )
+        self.recording_timer.start(0)
+
+    def _abort_recording(self, message: str) -> None:
+        run = self._recording_run
+        if run is None:
+            return
+        run.failure = message
+        run.cancelled = True
+        run.progress.setLabelText("Stopping failed recording...")
+        run.progress.setCancelButton(None)
+        run.writer.cancel()
+        self.recording_timer.start(20)
+
+    def _cancel_recording(self) -> None:
+        run = self._recording_run
+        if run is None or run.cancelled:
+            return
+        run.cancelled = True
+        run.progress.setLabelText("Cancelling recording...")
+        run.progress.setCancelButton(None)
+        run.writer.cancel()
+        self.recording_timer.start(20)
+
+    def _finish_recording(
+        self,
+        cancelled: bool = False,
+        error: str | None = None,
+    ) -> None:
+        run = self._recording_run
+        if run is None:
+            return
+        self.recording_timer.stop()
+        run.progress.close()
+        self.trajectory_panel.end_recording_lock(run.lock_state)
+        self._recording_run = None
+        self._set_recording_busy(False)
+        if self._master_count():
+            self._set_frame(min(run.original_index, self._master_count() - 1))
+        if cancelled:
+            self.statusBar().showMessage("3D recording cancelled")
+            return
+        if error:
+            self.statusBar().showMessage("3D recording failed")
+            if not self._closing:
+                QMessageBox.critical(self, "3D recording failed", error)
+            return
+        metadata = {
+            "video": settings_to_dict(run.settings),
+            "frames_written": run.writer.frames_written,
+            "timeline": {
+                "start_index": run.start_index,
+                "end_index": run.end_index,
+                "start_sync_time": float(self._playback_times[run.start_index]),
+                "end_sync_time": float(self._playback_times[run.end_index]),
+            },
+            "camera": run.camera,
+            "appearance": run.appearance,
+        }
+        try:
+            metadata_path = write_recording_metadata(
+                run.settings.output_path,
+                metadata,
+            )
+        except Exception as exc:
+            LOGGER.error("Unable to write recording metadata: %s", exc)
+            metadata_path = None
+        self.statusBar().showMessage(
+            f"Saved 3D recording: {run.settings.output_path}"
+        )
+        if not self._closing:
+            message = f"Saved video:\n{run.settings.output_path}"
+            if metadata_path is not None:
+                message += f"\n\nMetadata:\n{metadata_path}"
+            QMessageBox.information(self, "3D recording complete", message)
+
     def _current_session(self) -> SessionConfig:
         return SessionConfig(
             gt=self.controls.gt_path.text().strip() or None,
@@ -1935,6 +2303,10 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._closing = True
+        if self._recording_run is not None:
+            self._recording_run.cancelled = True
+            self._recording_run.writer.cancel()
+            self._recording_run.progress.close()
         self._map_generation += 1
         self._pcd_prefetch_generation += 1
         if self._bag_cancel_event is not None:

@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+import time
 from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -14,6 +16,7 @@ from tum_bag_gui.gui.image_panel import ImagePanel
 from tum_bag_gui.gui.input_setup_dialog import InputSetupDialog
 from tum_bag_gui.gui.input_summary_bar import InputSummaryBar
 from tum_bag_gui.gui.main_window import MainWindow
+from tum_bag_gui.gui.recording_dialog import RecordingDialog
 from tum_bag_gui.gui.timeline_panel import TimelinePanel
 from tum_bag_gui.gui.trajectory_panel import TrajectoryPanel
 from tum_bag_gui.gui.splash import create_startup_splash, set_startup_progress
@@ -22,6 +25,11 @@ from tum_bag_gui.bag.frame_index import DecodedFrameCache
 from tum_bag_gui.bag.custom_types import ImageTypeRegistry
 from tum_bag_gui.bag.topic_scanner import BagTopicPreview
 from tum_bag_gui.core.dataset_registry import DatasetRegistry
+from tum_bag_gui.core.recording import (
+    MemoryProbeResult,
+    MemorySnapshot,
+    estimate_recording_memory,
+)
 
 
 def app():
@@ -82,6 +90,44 @@ def test_startup_splash_displays_thin_progress_bar():
     splash.close()
 
 
+def test_recording_dialog_requires_successful_memory_probe(tmp_path, monkeypatch):
+    application = app()
+    monkeypatch.setenv("TUM_BAG_GUI_RECORD_DIR", str(tmp_path / "record_video"))
+    estimate = estimate_recording_memory(640, 480)
+    snapshot = MemorySnapshot(8 * 1024**3, 128 * 1024**2)
+    result = MemoryProbeResult(
+        "safe",
+        "Memory probe passed",
+        estimate,
+        snapshot,
+        snapshot,
+        True,
+    )
+    dialog = RecordingDialog(
+        640,
+        480,
+        4,
+        probe_function=lambda _estimate: result,
+    )
+    assert Path(dialog.output_path.text()).parent == tmp_path / "record_video"
+    dialog.output_path.setText(str(tmp_path / "capture.mp4"))
+    assert not dialog.start_button.isEnabled()
+    dialog._start_memory_check()
+    deadline = time.monotonic() + 2.0
+    while not dialog.start_button.isEnabled() and time.monotonic() < deadline:
+        application.processEvents()
+    assert dialog.start_button.isEnabled()
+    dialog.quality.setCurrentIndex(dialog.quality.findData("compact"))
+    dialog.camera_mode.setCurrentIndex(
+        dialog.camera_mode.findData("follow-estimation")
+    )
+    settings = dialog.settings()
+    assert settings.output_path == (tmp_path / "capture.mp4").resolve()
+    assert settings.quality == "compact"
+    assert settings.camera_mode == "follow-estimation"
+    dialog.reject()
+
+
 def test_trajectory_items_are_updated_in_place():
     application = app()
     panel = TrajectoryPanel()
@@ -89,6 +135,17 @@ def test_trajectory_items_are_updated_in_place():
     assert panel.color_value("estimation") == "#55007f"
     assert panel.color_value("corner") == "#ffaa00"
     assert panel.color_value("surf") == "#aa0000"
+    panel.set_view("third")
+    snapshot = panel.camera_snapshot()
+    state = panel.begin_recording_lock()
+    assert not panel.follow_enabled()
+    assert not panel.auto_range.isChecked()
+    assert not panel.view_selector.isEnabled()
+    assert not panel.use_as_est_button.isEnabled()
+    panel.end_recording_lock(state)
+    assert panel.camera_snapshot() == snapshot
+    assert not panel.use_as_est_button.isEnabled()
+    panel.set_view("xy")
     full_item = panel.full_gt_item
     points = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 0.0]])
     panel.set_full_trajectories(points, points + 1.0)
@@ -185,6 +242,33 @@ def test_top_third_and_follow_keep_target_in_display_frame():
     panel.set_view("xy")
     panel.set_frame(np.empty((0, 3)), np.empty((0, 3)), None, None)
     assert panel.follow_enabled()
+
+
+def test_recording_follow_moves_camera_and_restores_previous_state():
+    application = app()
+    panel = TrajectoryPanel()
+    panel.set_view("xyz")
+    panel.set_follow(False, "estimation")
+    first = np.array([1.0, 2.0, 3.0])
+    second = np.array([4.0, 5.0, 6.0])
+    panel.set_frame(first.reshape(1, 3), np.empty((0, 3)), first, None)
+    state = panel.begin_recording_lock("follow-gt")
+    assert panel.follow_enabled()
+    assert panel.follow_target_value() == "gt"
+    panel.set_frame(
+        np.vstack((first, second)),
+        np.empty((0, 3)),
+        second,
+        None,
+    )
+    center = panel.gl_plot.opts["center"]
+    np.testing.assert_allclose(
+        [center.x(), center.y(), center.z()],
+        second,
+    )
+    panel.end_recording_lock(state)
+    assert not panel.follow_enabled()
+    assert panel.follow_target_value() == "estimation"
 
 
 def test_top_and_third_accept_full_trajectory_refreshes():

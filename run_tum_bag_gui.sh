@@ -39,6 +39,7 @@ fi
 set -u
 export PYTHONPATH="${SCRIPT_DIR}${PYTHONPATH:+:${PYTHONPATH}}"
 export TUM_BAG_GUI_PROFILE_DIR="${SCRIPT_DIR}/logs/performance"
+export TUM_BAG_GUI_RECORD_DIR="${SCRIPT_DIR}/record_video"
 
 platform="Linux"
 if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then
@@ -69,6 +70,11 @@ run_check() {
       failed=1
     fi
   done
+  if command -v ffmpeg >/dev/null 2>&1; then
+    echo "[PASS] FFmpeg 3D recording"
+  else
+    echo "[WARN] FFmpeg missing; 3D recording is unavailable"
+  fi
   return "${failed}"
 }
 

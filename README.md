@@ -324,6 +324,18 @@ Preview 可選 Full、1/2、1/4。完整預載模式使用三個 worker 和最�
 
 Streaming mode 只依 `rosbag2_py.SequentialReader` 向前讀取；回到第一張會重新開啟 reader，不宣稱具有資料庫隨機存取能力。decoded cache 以 byte 數限制並使用 LRU 回收，任何單張超過限制的影像都不會加入快取。
 
+## 3D 錄影
+
+在 `Recording → Record 3D playback...` 可將目前的 Free 3D、Top 或 Third 視角輸出為 MP4。V1 只錄製 OpenGL 場景中的 PCD、GT/EST、LIO trajectory、Grid 與 Axis，不包含 ROS2 Bag 相機畫面或 GUI 控制項。
+
+Camera mode 可選 `Fixed view`、`Follow EST` 或 `Follow GT`。Fixed 會鎖定目前視角；Follow 保留目前 distance、elevation 與 azimuth，只依 Display Frame 移動 camera center。開始時會快照並鎖定目前顏色、線寬、點大小、圖層 visibility、display frame、alignment、場景與地圖品質，結束後恢復原 Follow 設定。
+
+Video quality 提供 High（CRF 16）、Balanced（CRF 20）與 Compact（CRF 26）。另可選完整 timeline 或從目前 frame 到結尾、1–240 FPS、播放倍率及 frame/time overlay。輸出採離線逐幀 render，因此影片 FPS 不受螢幕 `Display Hz` 限制；系統較慢時只會增加輸出時間，不會漏掉中間 PCD keyframe。
+
+開始按鈕需先通過 `Check Memory`。檢查會依目前 viewport 計算 RGBA framebuffer、轉換 buffer、FFmpeg buffer 與固定三幀 queue，讀取 Linux/WSL 可用 RAM 後，以匿名 `mmap` 實際配置、觸碰並釋放同等大小。錄影期間 queue 維持最多三幀，encoder 落後時暫停 render，避免 RAM 隨影片長度成長。
+
+輸出位置可在錄影視窗使用 `Browse...` 自行選擇；launcher 的預設目錄是專案內的 `record_video/`。輸出使用 FFmpeg H.264；`install_dependencies.sh` 會安裝 FFmpeg。錄製中先寫入 `.mp4.part`，成功後才發布 `.mp4`，並產生同名 JSON 保存 camera、外觀、時間範圍及輸出設定。Cancel、encoder 失敗或關閉視窗會移除未完成檔案。
+
 ## Session
 
 File 選單可開啟、儲存或另存 YAML session。內容包含輸入路徑、image topic、自製 type TSV、同步模式、三組 offset、alignment、播放模式、倍速/FPS、frame policy、preview scale、loop、`max_time_diff` 與兩組 cache limit。新增欄位維持 version 1 optional，相容既有 session。session 中任何檔案不存在時，GUI 會顯示具體路徑。
