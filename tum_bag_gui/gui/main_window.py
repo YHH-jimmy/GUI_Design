@@ -697,7 +697,7 @@ class MainWindow(QMainWindow):
         self.controls.pcd_path.clear()
         self.controls.set_topics([])
         self.timeline.set_frame_count(0, True)
-        self.timeline.set_fps(None, 0.0)
+        self._update_fps_display(0.0)
         self.image_panel.clear()
         self.trajectory_panel.clear_map()
         self.metrics_panel.clear()
@@ -1570,11 +1570,18 @@ class MainWindow(QMainWindow):
 
     def _update_fps_display(self, actual_fps: float) -> None:
         mode = self.timeline.playback_mode_value()
+        screen = self.screen()
+        display_hz = float(screen.refreshRate()) if screen is not None else 0.0
         self.timeline.set_fps(
             self._source_fps,
             actual_fps,
             target_fps=self._target_fps(),
             target_is_max=mode == "max",
+            display_hz=(
+                display_hz
+                if np.isfinite(display_hz) and display_hz > 0.0
+                else None
+            ),
         )
 
     def _toggle_playback(self) -> None:

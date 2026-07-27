@@ -41,17 +41,19 @@ def test_streaming_mode_disables_random_seek_controls():
 
 
 
-def test_timeline_displays_source_and_actual_fps():
+def test_timeline_displays_source_processing_and_display_fps():
     application = app()
     panel = TimelinePanel()
-    panel.set_fps(29.97, 27.456, target_fps=59.94)
+    panel.set_fps(29.97, 27.456, target_fps=59.94, display_hz=60.0)
     assert panel.source_fps_label.text() == "Source FPS: 30.0"
     assert panel.target_fps_label.text() == "Target FPS: 59.9"
-    assert panel.actual_fps_label.text() == "Actual FPS: 27.5"
+    assert panel.processing_fps_label.text() == "Processing FPS: 27.5"
+    assert panel.display_hz_label.text() == "Display Hz: 60.0"
     panel.set_fps(None, 0.0, target_is_max=True)
     assert panel.source_fps_label.text() == "Source FPS: N/A"
     assert panel.target_fps_label.text() == "Target FPS: Max"
-    assert panel.actual_fps_label.text() == "Actual FPS: 0.0"
+    assert panel.processing_fps_label.text() == "Processing FPS: 0.0"
+    assert panel.display_hz_label.text() == "Display Hz: N/A"
 
 
 def test_timeline_supports_custom_speed_fps_max_and_preview():
@@ -83,6 +85,10 @@ def test_startup_splash_displays_thin_progress_bar():
 def test_trajectory_items_are_updated_in_place():
     application = app()
     panel = TrajectoryPanel()
+    assert panel.color_value("gt") == "#005500"
+    assert panel.color_value("estimation") == "#55007f"
+    assert panel.color_value("corner") == "#ffaa00"
+    assert panel.color_value("surf") == "#aa0000"
     full_item = panel.full_gt_item
     points = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 0.0]])
     panel.set_full_trajectories(points, points + 1.0)

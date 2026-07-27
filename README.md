@@ -307,7 +307,7 @@ serialized/decoded cache 完全分離。`Use as EST` 會明確以 LIO pose 替�
 
 frame metadata、serialized payload cache、decoded image cache 分開管理，不會預先解碼全部影像。serialized preload 與 decoded LRU 預設各自限制為 512 MB，可分別以 `--preload-limit-mb` 與 `--decoded-cache-limit-mb` 調整。
 
-Playback 區顯示 `Source FPS`、`Target FPS` 與 `Actual FPS`。Source 依影像 timestamp 的中位 frame interval 計算；Actual 使用最近兩秒真正顯示到畫面的更新率。播放模式包括：
+Playback 區顯示 `Source FPS`、`Target FPS`、`Processing FPS` 與 `Display Hz`。Source 依影像 timestamp 的中位 frame interval 計算；Processing 使用最近兩秒送入 GUI 的影格更新率；Display Hz 取目前視窗所在螢幕由 Qt 回報的更新率。Processing FPS 不等同於 OpenGL 完成呈現的 FPS。播放模式包括：
 
 - `Speed x`：輸入 0.01–1000 倍；`Realtime skip` 落後時跳到目前時間應顯示的 frame，`Every frame` 則保證逐幀顯示。
 - `FPS limit`：輸入 1–1000 FPS，固定顯示上限並依序播放每幀。

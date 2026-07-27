@@ -30,14 +30,17 @@ class TimelinePanel(QGroupBox):
         self.time_label = QLabel("Time N/A")
         self.source_fps_label = QLabel("Source FPS: N/A")
         self.target_fps_label = QLabel("Target FPS: N/A")
-        self.actual_fps_label = QLabel("Actual FPS: 0.0")
+        self.processing_fps_label = QLabel("Processing FPS: 0.0")
+        self.actual_fps_label = self.processing_fps_label
+        self.display_hz_label = QLabel("Display Hz: N/A")
         self.mode_label = QLabel("No bag loaded")
         info = QHBoxLayout()
         info.addWidget(self.frame_label)
         info.addWidget(self.time_label)
         info.addWidget(self.source_fps_label)
         info.addWidget(self.target_fps_label)
-        info.addWidget(self.actual_fps_label)
+        info.addWidget(self.processing_fps_label)
+        info.addWidget(self.display_hz_label)
         info.addStretch(1)
         info.addWidget(self.mode_label)
 
@@ -163,12 +166,21 @@ class TimelinePanel(QGroupBox):
         actual_fps: float,
         target_fps: float | None = None,
         target_is_max: bool = False,
+        display_hz: float | None = None,
     ) -> None:
         source_text = "N/A" if source_fps is None else f"{source_fps:.1f}"
-        target_text = "Max" if target_is_max else "N/A" if target_fps is None else f"{target_fps:.1f}"
+        target_text = (
+            "Max"
+            if target_is_max
+            else "N/A"
+            if target_fps is None
+            else f"{target_fps:.1f}"
+        )
+        display_text = "N/A" if display_hz is None else f"{display_hz:.1f}"
         self.source_fps_label.setText(f"Source FPS: {source_text}")
         self.target_fps_label.setText(f"Target FPS: {target_text}")
-        self.actual_fps_label.setText(f"Actual FPS: {actual_fps:.1f}")
+        self.processing_fps_label.setText(f"Processing FPS: {actual_fps:.1f}")
+        self.display_hz_label.setText(f"Display Hz: {display_text}")
 
     def set_loading(self, loading: bool) -> None:
         self.setEnabled(not loading)

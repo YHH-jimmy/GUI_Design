@@ -16,6 +16,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from tum_bag_gui.core.appearance import (
+    DEFAULT_CORNER_COLOR,
+    DEFAULT_ESTIMATION_COLOR,
+    DEFAULT_GT_COLOR,
+    DEFAULT_SURF_COLOR,
+)
+
 from .scene_settings_dialog import SceneSettings, SceneSettingsDialog
 
 
@@ -55,10 +62,10 @@ class TrajectoryPanel(QWidget):
         self._follow_last_position: np.ndarray | None = None
         self._programmatic_camera_update = False
         self._colors = {
-            "gt": "#35c46a",
-            "estimation": "#4aa3ff",
-            "corner": "#ffa62b",
-            "surf": "#26d0e8",
+            "gt": DEFAULT_GT_COLOR,
+            "estimation": DEFAULT_ESTIMATION_COLOR,
+            "corner": DEFAULT_CORNER_COLOR,
+            "surf": DEFAULT_SURF_COLOR,
         }
         self._line_widths = {"gt": 1.0, "estimation": 1.0}
         self._scene_settings = SceneSettings()

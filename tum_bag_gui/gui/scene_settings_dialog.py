@@ -13,11 +13,16 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from tum_bag_gui.core.appearance import (
+    DEFAULT_SCENE_BACKGROUND_COLOR,
+    DEFAULT_SCENE_GRID_COLOR,
+)
+
 
 @dataclass(frozen=True)
 class SceneSettings:
-    background_color: str = "#171a1f"
-    grid_color: str = "#77808c"
+    background_color: str = DEFAULT_SCENE_BACKGROUND_COLOR
+    grid_color: str = DEFAULT_SCENE_GRID_COLOR
     grid_alpha: float = 0.35
     grid_spacing: float | None = None
     grid_plane: str = "xy"

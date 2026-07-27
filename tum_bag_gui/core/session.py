@@ -5,6 +5,15 @@ import re
 
 import yaml
 
+from .appearance import (
+    DEFAULT_CORNER_COLOR,
+    DEFAULT_ESTIMATION_COLOR,
+    DEFAULT_GT_COLOR,
+    DEFAULT_SCENE_BACKGROUND_COLOR,
+    DEFAULT_SCENE_GRID_COLOR,
+    DEFAULT_SURF_COLOR,
+)
+
 
 @dataclass
 class SessionConfig:
@@ -25,8 +34,8 @@ class SessionConfig:
     display_frame: str = "native"
     follow_enabled: bool = False
     follow_target: str = "estimation"
-    gt_color: str = "#35c46a"
-    estimation_color: str = "#4aa3ff"
+    gt_color: str = DEFAULT_GT_COLOR
+    estimation_color: str = DEFAULT_ESTIMATION_COLOR
     gt_line_style: str = "solid"
     estimation_line_style: str = "solid"
     gt_line_width: float = 1.0
@@ -47,10 +56,10 @@ class SessionConfig:
     show_surf: bool = True
     show_lio_trajectory: bool = True
     pcd_as_est: bool = False
-    corner_color: str = "#ffa62b"
-    surf_color: str = "#26d0e8"
-    scene_background_color: str = "#171a1f"
-    scene_grid_color: str = "#77808c"
+    corner_color: str = DEFAULT_CORNER_COLOR
+    surf_color: str = DEFAULT_SURF_COLOR
+    scene_background_color: str = DEFAULT_SCENE_BACKGROUND_COLOR
+    scene_grid_color: str = DEFAULT_SCENE_GRID_COLOR
     scene_grid_alpha: float = 0.35
     scene_grid_spacing: float | None = None
     scene_grid_plane: str = "xy"
@@ -152,8 +161,10 @@ class SessionConfig:
             display_frame=str(trajectory.get("display_frame", "native")),
             follow_enabled=bool(trajectory.get("follow_enabled", False)),
             follow_target=str(trajectory.get("follow_target", "estimation")),
-            gt_color=str(trajectory.get("gt_color", "#35c46a")),
-            estimation_color=str(trajectory.get("estimation_color", "#4aa3ff")),
+            gt_color=str(trajectory.get("gt_color", DEFAULT_GT_COLOR)),
+            estimation_color=str(
+                trajectory.get("estimation_color", DEFAULT_ESTIMATION_COLOR)
+            ),
             gt_line_style=str(trajectory.get("gt_line_style", "solid")),
             estimation_line_style=str(trajectory.get("estimation_line_style", "solid")),
             gt_line_width=float(trajectory.get("gt_line_width", 1.0)),
@@ -176,10 +187,14 @@ class SessionConfig:
             show_surf=bool(pointcloud.get("show_surf", True)),
             show_lio_trajectory=bool(pointcloud.get("show_lio_trajectory", True)),
             pcd_as_est=bool(pointcloud.get("use_as_est", False)),
-            corner_color=str(pointcloud.get("corner_color", "#ffa62b")),
-            surf_color=str(pointcloud.get("surf_color", "#26d0e8")),
-            scene_background_color=str(scene.get("background_color", "#171a1f")),
-            scene_grid_color=str(scene.get("grid_color", "#77808c")),
+            corner_color=str(pointcloud.get("corner_color", DEFAULT_CORNER_COLOR)),
+            surf_color=str(pointcloud.get("surf_color", DEFAULT_SURF_COLOR)),
+            scene_background_color=str(
+                scene.get("background_color", DEFAULT_SCENE_BACKGROUND_COLOR)
+            ),
+            scene_grid_color=str(
+                scene.get("grid_color", DEFAULT_SCENE_GRID_COLOR)
+            ),
             scene_grid_alpha=float(scene.get("grid_alpha", 0.35)),
             scene_grid_spacing=(
                 None

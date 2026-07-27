@@ -63,6 +63,10 @@ def test_old_session_uses_new_playback_defaults(tmp_path):
     assert loaded.follow_target == "estimation"
     assert loaded.gt_line_width == 1.0
     assert loaded.estimation_line_width == 1.0
+    assert loaded.gt_color == "#005500"
+    assert loaded.estimation_color == "#55007f"
+    assert loaded.corner_color == "#ffaa00"
+    assert loaded.surf_color == "#aa0000"
 
 
 def test_invalid_session_version(tmp_path):
