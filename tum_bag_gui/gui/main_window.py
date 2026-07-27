@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QProgressDialog,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -78,9 +79,13 @@ from .input_summary_bar import InputSummaryBar
 from .metrics_panel import MetricsPanel
 from .recording_dialog import RecordingDialog
 from .timeline_panel import TimelinePanel
-from .trajectory_dock import TrajectoryDockWidget
 from .trajectory_panel import TrajectoryPanel
 from .scene_settings_dialog import SceneSettings
+from .workspace import (
+    DockedViewContainer,
+    ViewDescriptor,
+    ViewManager,
+)
 
 if TYPE_CHECKING:
     from tum_bag_gui.profiling import PerformanceProfiler
@@ -153,7 +158,6 @@ class MainWindow(QMainWindow):
             "YHH-jimmy",
             "TUM Bag GUI",
         )
-        self._restoring_trajectory_dock = False
         self.setWindowTitle("TUM + ROS2 Bag Comparison")
         self.gt: TumTrajectory | None = None
         self.estimation: TumTrajectory | None = None
@@ -219,12 +223,6 @@ class MainWindow(QMainWindow):
         self.recording_timer = QTimer(self)
         self.recording_timer.setSingleShot(True)
         self.recording_timer.timeout.connect(self._recording_tick)
-        self.dock_state_timer = QTimer(self)
-        self.dock_state_timer.setSingleShot(True)
-        self.dock_state_timer.timeout.connect(
-            self._save_trajectory_window_state
-        )
-
         self.controls = ControlPanel()
         self.input_setup_dialog = InputSetupDialog(self.controls, self)
         self.input_summary = InputSummaryBar()
@@ -236,17 +234,12 @@ class MainWindow(QMainWindow):
         self.trajectory_panel = TrajectoryPanel()
         self.metrics_panel = MetricsPanel()
         self.timeline = TimelinePanel()
-        self.workspace = QMainWindow()
-        self.workspace.setDockNestingEnabled(False)
-        self.workspace.setCentralWidget(self.image_panel)
-        self.trajectory_dock = TrajectoryDockWidget(
-            self.trajectory_panel,
-            self.workspace,
-        )
-        self.workspace.addDockWidget(
-            Qt.DockWidgetArea.RightDockWidgetArea,
-            self.trajectory_dock,
-        )
+        self.workspace = QSplitter(Qt.Orientation.Horizontal)
+        self.trajectory_host = DockedViewContainer()
+        self.workspace.addWidget(self.image_panel)
+        self.workspace.addWidget(self.trajectory_host)
+        self.workspace.setStretchFactor(0, 1)
+        self.workspace.setStretchFactor(1, 1)
         central = QWidget()
         layout = QVBoxLayout(central)
         layout.addWidget(self.input_summary)
@@ -255,18 +248,31 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.timeline)
         self.setCentralWidget(central)
         self._create_menus()
+        self.view_manager = ViewManager(
+            self.window_settings,
+            self.view_menu,
+            self,
+        )
+        self.detach_trajectory_action = self.view_manager.register(
+            ViewDescriptor(
+                view_id="trajectory",
+                title="Trajectory / 3D View",
+                widget=self.trajectory_panel,
+                default_size=(1000, 700),
+                size_provider=self.trajectory_panel.recording_frame_size,
+                refresh=self._refresh_trajectory_opengl,
+            ),
+            self.trajectory_host,
+        )
+        self._migrate_legacy_trajectory_view_state()
         self._connect_signals()
         self.statusBar().showMessage("Ready")
         if self._dataset_registry_error:
             QTimer.singleShot(0, self._show_dataset_registry_error)
-        QTimer.singleShot(0, self._restore_trajectory_dock)
+        QTimer.singleShot(0, self.view_manager.restore_all)
         QTimer.singleShot(
             0,
-            lambda: self.workspace.resizeDocks(
-                [self.trajectory_dock],
-                [700],
-                Qt.Orientation.Horizontal,
-            ),
+            lambda: self.workspace.setSizes([700, 700]),
         )
         QTimer.singleShot(0, self._load_initial_inputs)
 
@@ -283,14 +289,7 @@ class MainWindow(QMainWindow):
         )
         file_menu.addSeparator()
         self.exit_action = file_menu.addAction("Exit", self.close)
-        view_menu = self.menuBar().addMenu("View")
-        self.float_trajectory_action = view_menu.addAction(
-            "Float trajectory view"
-        )
-        self.float_trajectory_action.setCheckable(True)
-        self.float_trajectory_action.toggled.connect(
-            self._set_trajectory_floating
-        )
+        self.view_menu = self.menuBar().addMenu("View")
         recording_menu = self.menuBar().addMenu("Recording")
         self.record_3d_action = recording_menu.addAction(
             "Record 3D playback...", self._open_recording_dialog
@@ -343,85 +342,37 @@ class MainWindow(QMainWindow):
             )
         )
         self.trajectory_panel.usePcdAsEstRequested.connect(self._use_pcd_as_est)
-        self.trajectory_dock.topLevelChanged.connect(
-            self._trajectory_dock_changed
-        )
-        self.trajectory_dock.viewportSizeChanged.connect(
-            self._trajectory_viewport_resized
-        )
         self._update_input_summary()
 
     def _open_input_setup(self) -> None:
         if not self._bag_busy:
             self.input_setup_dialog.open_for_editing()
 
-    def _set_trajectory_floating(self, floating: bool) -> None:
-        if self._recording_run is not None:
-            return
-        if self.trajectory_dock.isFloating() and not floating:
-            self._save_trajectory_window_state()
-        self.trajectory_dock.request_floating(floating)
-
-    def _trajectory_dock_changed(self, floating: bool) -> None:
-        self.float_trajectory_action.blockSignals(True)
-        self.float_trajectory_action.setChecked(floating)
-        self.float_trajectory_action.blockSignals(False)
-        self.window_settings.setValue(
-            "trajectory_dock/floating",
-            floating,
-        )
-        if floating:
-            geometry = self.window_settings.value(
-                "trajectory_dock/geometry"
-            )
-            if geometry is not None:
-                self.trajectory_dock.restoreGeometry(geometry)
-        QTimer.singleShot(0, self._refresh_trajectory_opengl)
-        QTimer.singleShot(100, self._refresh_trajectory_opengl)
-
-    def _trajectory_viewport_resized(
-        self,
-        _width: int,
-        _height: int,
-    ) -> None:
-        if self.trajectory_dock.isFloating():
-            self.dock_state_timer.start(250)
-
     def _refresh_trajectory_opengl(self) -> None:
         if self._closing:
             return
         self.trajectory_panel.refresh_opengl_context()
 
-    def _restore_trajectory_dock(self) -> None:
-        self._restoring_trajectory_dock = True
-        try:
-            floating = self.window_settings.value(
-                "trajectory_dock/floating",
-                False,
-                type=bool,
-            )
-            self.trajectory_dock.request_floating(floating)
-            if floating:
-                geometry = self.window_settings.value(
-                    "trajectory_dock/geometry"
+    def _migrate_legacy_trajectory_view_state(self) -> None:
+        new_prefix = "workspace/views/trajectory"
+        if not self.window_settings.contains(f"{new_prefix}/detached"):
+            if self.window_settings.contains("trajectory_dock/floating"):
+                self.window_settings.setValue(
+                    f"{new_prefix}/detached",
+                    self.window_settings.value(
+                        "trajectory_dock/floating",
+                        False,
+                        type=bool,
+                    ),
                 )
-                if geometry is not None:
-                    self.trajectory_dock.restoreGeometry(geometry)
-        finally:
-            self._restoring_trajectory_dock = False
-
-    def _save_trajectory_window_state(self) -> None:
-        floating = self.trajectory_dock.isFloating()
-        self.window_settings.setValue(
-            "trajectory_dock/floating",
-            floating,
-        )
-        if floating:
+        if (
+            not self.window_settings.contains(f"{new_prefix}/geometry")
+            and self.window_settings.contains("trajectory_dock/geometry")
+        ):
             self.window_settings.setValue(
-                "trajectory_dock/geometry",
-                self.trajectory_dock.saveGeometry(),
+                f"{new_prefix}/geometry",
+                self.window_settings.value("trajectory_dock/geometry"),
             )
-        self.window_settings.sync()
 
     @staticmethod
     def _same_path(first: str | Path, second: str | Path) -> bool:
@@ -608,10 +559,10 @@ class MainWindow(QMainWindow):
             self.save_session_action,
             self.save_session_as_action,
             self.record_3d_action,
-            self.float_trajectory_action,
             self.about_action,
         ):
             action.setEnabled(not busy)
+        self.view_manager.set_available("trajectory", not busy)
 
     def _begin_bag_operation(self, scanning: bool) -> tuple[int, Event]:
         self._pause()
@@ -1921,14 +1872,22 @@ class MainWindow(QMainWindow):
             self.current_index,
             parent=self,
         )
-        self.trajectory_dock.viewportSizeChanged.connect(
-            dialog.set_frame_size
+        def update_recording_frame_size(
+            view_id: str,
+            next_width: int,
+            next_height: int,
+        ) -> None:
+            if view_id == "trajectory":
+                dialog.set_frame_size(next_width, next_height)
+
+        self.view_manager.viewSizeChanged.connect(
+            update_recording_frame_size
         )
         try:
             accepted = dialog.exec()
         finally:
-            self.trajectory_dock.viewportSizeChanged.disconnect(
-                dialog.set_frame_size
+            self.view_manager.viewSizeChanged.disconnect(
+                update_recording_frame_size
             )
         if not accepted:
             return
@@ -2009,7 +1968,7 @@ class MainWindow(QMainWindow):
         self.recording_timer.start(0)
 
     def _set_recording_busy(self, busy: bool) -> None:
-        self.trajectory_dock.set_recording_locked(busy)
+        self.view_manager.set_locked("trajectory", busy)
         for widget in (
             self.controls,
             self.input_summary,
@@ -2023,7 +1982,6 @@ class MainWindow(QMainWindow):
             self.save_session_action,
             self.save_session_as_action,
             self.record_3d_action,
-            self.float_trajectory_action,
             self.about_action,
         ):
             action.setEnabled(not busy)
@@ -2439,8 +2397,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._closing = True
-        self._save_trajectory_window_state()
-        self.trajectory_dock.allow_close()
+        self.view_manager.shutdown()
         if self._recording_run is not None:
             self._recording_run.cancelled = True
             self._recording_run.writer.cancel()

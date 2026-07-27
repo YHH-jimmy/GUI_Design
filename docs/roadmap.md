@@ -6,6 +6,34 @@
 
 跨平台原生版本尚未進入實作；待 WSL 版主要功能、操作流程、設定格式與測試介面穩定後再開始，避免同時維護兩套仍持續變動的平台行為。
 
+## Workspace And View Architecture
+
+未來的視窗彈出能力不綁定 Trajectory/3D，而是建立通用 Workspace/View 管理層，讓後續 Image、Metrics、效能診斷及其他長時間顯示功能都能使用相同的停靠與獨立視窗機制。
+
+目標結構：
+
+- `ViewManager`：註冊 View、建立 View menu，統一管理 detach、attach、鎖定及程式關閉。
+- `ViewDescriptor`：以穩定 `view_id`、標題、widget 與 capability 描述顯示功能。
+- `DetachedViewWindow`：真正非 Modal、無主視窗 parent 的 top-level window，主視窗與 Viewer 可同時操作。
+- `ViewStateStore`：透過 QSettings 保存各 View 的停靠狀態、位置、尺寸、最大化及螢幕資訊，不寫入 session。
+- View lifecycle hooks：提供 OpenGL View 在移動前後恢復 context、shader、camera 與 framebuffer；一般 Qt View 不需實作特殊行為。
+
+共同規則：
+
+- 每個 View widget 只建立一次，在主視窗容器與獨立視窗之間搬移，不複製 Bag、PCD、trajectory 或 cache。
+- 關閉獨立 View 預設重新停靠；關閉 MainWindow 才統一停止 worker、關閉所有 View 並結束 App。
+- 一般狀態下主視窗與獨立 View 可同時操作；Bag 載入與錄影只鎖定會破壞資料一致性或輸出解析度的控制。
+- 視窗位置落在不存在的螢幕時自動移回有效螢幕，Windows、Linux 與 WSLg 使用一致行為。
+- Input Setup、Recording Settings、file chooser 與錯誤確認仍維持短暫 Dialog，不納入 Workspace。
+
+導入順序：
+
+1. **完成**：建立最小 `gui/workspace/`，先保留現有檔案位置，避免一次性 import 搬移。
+2. **WSLg 完成、原生平台待驗收**：Trajectory/3D 已成為第一個通用 View 並取代專用 floating dock；parentless/non-modal 雙視窗操作、OpenGL、重新停靠與 shutdown 已在 WSLg 驗收，仍需 Windows 與原生 Linux 人工驗收。
+3. 將 Image View 接入相同機制，確認多螢幕、截圖、錄影與關閉流程。
+4. 依實際需求開放 Metrics、Timeline、Profiler 等 View capability。
+5. 新顯示功能一律註冊至 ViewManager；既有 GUI 檔案在修改時再逐步整理至 `gui/views/` 與 `gui/dialogs/`。
+
 ## Recording Evolution
 
 目前 3D 錄影使用 OpenGL viewport 的原生解析度。後續增加：
