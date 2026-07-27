@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime
 import os
 from pathlib import Path
@@ -5,8 +6,14 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 import pyqtgraph.opengl as gl
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QColor, QImage, QVector3D
+from PySide6.QtCore import QEvent, QRect, Qt, Signal
+from PySide6.QtGui import (
+    QActionGroup,
+    QColor,
+    QImage,
+    QPainter,
+    QVector3D,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
@@ -31,6 +38,13 @@ from tum_bag_gui.core.appearance import (
 )
 
 from .scene_settings_dialog import SceneSettings, SceneSettingsDialog
+from .legend_overlay import (
+    LEGEND_POSITIONS,
+    LegendEntry,
+    LegendOverlay,
+    legend_rect,
+    paint_legend,
+)
 
 
 VIEW_AXES = {
@@ -186,6 +200,7 @@ class TrajectoryPanel(QWidget):
         self.gl_plot = gl.GLViewWidget()
         self.gl_plot.setBackgroundColor("#171a1f")
         self.gl_plot.setCameraPosition(distance=20, elevation=25, azimuth=45)
+        self.legend_overlay = LegendOverlay(self.gl_plot)
         self.gl_plot.setContextMenuPolicy(
             Qt.ContextMenuPolicy.CustomContextMenu
         )
@@ -280,10 +295,47 @@ class TrajectoryPanel(QWidget):
                 Qt.AspectRatioMode.IgnoreAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
-        return image.convertToFormat(QImage.Format.Format_RGBA8888)
+        image = image.convertToFormat(QImage.Format.Format_RGBA8888)
+        self._paint_legend_on_image(image)
+        return image
 
     def _open_3d_context_menu(self, position) -> None:
         menu = QMenu(self.gl_plot)
+        legend_action = menu.addAction("Show legend")
+        legend_action.setCheckable(True)
+        legend_action.setChecked(
+            self._scene_settings.legend_enabled
+        )
+        legend_action.toggled.connect(
+            lambda enabled: self.set_legend(
+                enabled,
+                self._scene_settings.legend_position,
+            )
+        )
+        position_menu = menu.addMenu("Legend position")
+        position_menu.setEnabled(
+            self._scene_settings.legend_enabled
+        )
+        legend_action.toggled.connect(position_menu.setEnabled)
+        position_group = QActionGroup(position_menu)
+        position_group.setExclusive(True)
+        for value in LEGEND_POSITIONS:
+            action = position_menu.addAction(
+                value.replace("-", " ").title()
+            )
+            action.setCheckable(True)
+            action.setChecked(
+                value == self._scene_settings.legend_position
+            )
+            action.triggered.connect(
+                lambda checked, selected=value: (
+                    self.set_legend(True, selected)
+                    if checked
+                    else None
+                )
+            )
+            position_group.addAction(action)
+        menu.addSeparator()
         save_action = menu.addAction("Save screenshot...")
         save_action.triggered.connect(self._choose_3d_screenshot_path)
         menu.exec(self.gl_plot.mapToGlobal(position))
@@ -331,6 +383,119 @@ class TrajectoryPanel(QWidget):
         self.screenshotSaved.emit(str(resolved))
         return resolved
 
+    def legend_entries(self) -> tuple[LegendEntry, ...]:
+        if (
+            not self._scene_settings.legend_enabled
+            or not self._is_3d_view(self.current_view)
+        ):
+            return ()
+        entries = []
+        has_gt = (
+            self.show_full_gt.isChecked() and len(self._full_gt) > 0
+            or self.show_gt_history.isChecked()
+            and len(self._gt_history) > 0
+            or self._gt_current is not None
+        )
+        has_estimation = (
+            self.show_full_est.isChecked()
+            and len(self._full_estimation) > 0
+            or self.show_est_history.isChecked()
+            and len(self._estimation_history) > 0
+            or self._estimation_current is not None
+        )
+        if has_gt:
+            entries.append(LegendEntry("GT", self._colors["gt"]))
+        if has_estimation:
+            entries.append(
+                LegendEntry(
+                    "EST",
+                    self._colors["estimation"],
+                )
+            )
+        if self.show_corner.isChecked() and len(self._map_corner) > 0:
+            entries.append(
+                LegendEntry("Corner", self._colors["corner"])
+            )
+        if self.show_surf.isChecked() and len(self._map_surf) > 0:
+            entries.append(
+                LegendEntry("Surf", self._colors["surf"])
+            )
+        if (
+            self.show_lio_trajectory.isChecked()
+            and len(self._lio_trajectory) > 0
+        ):
+            entries.append(LegendEntry("LIO", "#ffd166"))
+        if (
+            self.show_error.isChecked()
+            and self._gt_current is not None
+            and self._estimation_current is not None
+        ):
+            entries.append(LegendEntry("Error", "#ff5d5d"))
+        return tuple(entries)
+
+    def set_legend(self, enabled: bool, position: str) -> None:
+        if position not in LEGEND_POSITIONS:
+            raise ValueError(
+                f"Unsupported legend position: {position}"
+            )
+        self.set_scene_settings(
+            replace(
+                self._scene_settings,
+                legend_enabled=bool(enabled),
+                legend_position=position,
+            )
+        )
+
+    def legend_rect_for_image(
+        self,
+        width: int,
+        height: int,
+    ) -> QRect:
+        return legend_rect(
+            QRect(0, 0, int(width), int(height)),
+            self.legend_entries(),
+            self._scene_settings.legend_position,
+            self._legend_image_scale(width, height),
+        )
+
+    def _paint_legend_on_image(self, image: QImage) -> None:
+        entries = self.legend_entries()
+        if not entries:
+            return
+        painter = QPainter(image)
+        try:
+            paint_legend(
+                painter,
+                image.rect(),
+                entries,
+                self._scene_settings.legend_position,
+                self._legend_image_scale(
+                    image.width(),
+                    image.height(),
+                ),
+            )
+        finally:
+            painter.end()
+
+    def _legend_image_scale(
+        self,
+        width: int,
+        height: int,
+    ) -> float:
+        return max(
+            0.5,
+            min(
+                float(width) / max(1, self.gl_plot.width()),
+                float(height) / max(1, self.gl_plot.height()),
+            ),
+        )
+
+    def _update_legend(self) -> None:
+        self.legend_overlay.set_legend(
+            self.legend_entries(),
+            self._scene_settings.legend_position,
+        )
+
     def camera_snapshot(self) -> dict:
         center = self.gl_plot.opts["center"]
         return {
@@ -371,6 +536,8 @@ class TrajectoryPanel(QWidget):
                 "grid_spacing": scene.grid_spacing,
                 "grid_plane": scene.grid_plane,
                 "grid_offset": scene.grid_offset,
+                "legend_enabled": scene.legend_enabled,
+                "legend_position": scene.legend_position,
             },
         }
 
@@ -616,6 +783,7 @@ class TrajectoryPanel(QWidget):
             or not 0.0 <= settings.grid_alpha <= 1.0
             or (settings.grid_spacing is not None and settings.grid_spacing <= 0.0)
             or settings.grid_plane not in {"xy", "xz", "yz"}
+            or settings.legend_position not in LEGEND_POSITIONS
         ):
             raise ValueError("Invalid 3D scene settings")
         self._scene_settings = settings
@@ -634,6 +802,7 @@ class TrajectoryPanel(QWidget):
         self.gl_grid.setColor(color)
         bounds = self._scene_bounds()
         self._update_grid_geometry(*(bounds or (None, None)))
+        self._update_legend()
 
     def _apply_appearance(self) -> None:
         for name, full_item, history_item, full_3d, history_3d, current_3d, current_2d in (
@@ -663,6 +832,7 @@ class TrajectoryPanel(QWidget):
             item.setData(color=self._gl_color("corner", 0.9))
         for item in self._surf_chunks:
             item.setData(color=self._gl_color("surf", 0.65))
+        self._update_legend()
 
     def _scatter_3d(self, color, size: float):
         item = gl.GLScatterPlotItem(
@@ -776,6 +946,7 @@ class TrajectoryPanel(QWidget):
                 self._auto_range_3d()
             else:
                 self.plot.enableAutoRange()
+        self._update_legend()
 
     def set_frame(
         self,
@@ -793,6 +964,7 @@ class TrajectoryPanel(QWidget):
         else:
             self._refresh_2d()
         self._apply_follow()
+        self._update_legend()
 
     def follow_enabled(self) -> bool:
         return self.follow.isChecked()
@@ -1166,3 +1338,4 @@ class TrajectoryPanel(QWidget):
         self.lio_current_3d.setVisible(
             self._is_3d_view(self.current_view) and self.show_lio_trajectory.isChecked()
         )
+        self._update_legend()

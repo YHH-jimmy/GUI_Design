@@ -17,6 +17,7 @@ from tum_bag_gui.core.appearance import (
     DEFAULT_SCENE_BACKGROUND_COLOR,
     DEFAULT_SCENE_GRID_COLOR,
 )
+from .legend_overlay import LEGEND_POSITIONS
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,8 @@ class SceneSettings:
     grid_spacing: float | None = None
     grid_plane: str = "xy"
     grid_offset: float = 0.0
+    legend_enabled: bool = True
+    legend_position: str = "top-right"
 
 
 class SceneSettingsDialog(QDialog):
@@ -64,6 +67,24 @@ class SceneSettingsDialog(QDialog):
         self.grid_offset.setSingleStep(0.1)
         self.grid_offset.setSuffix(" m")
         self.grid_offset.setValue(settings.grid_offset)
+        self.legend_enabled = QCheckBox("Show color legend")
+        self.legend_enabled.setChecked(settings.legend_enabled)
+        self.legend_position = QComboBox()
+        for value in LEGEND_POSITIONS:
+            self.legend_position.addItem(
+                value.replace("-", " ").title(),
+                value,
+            )
+        self.legend_position.setCurrentIndex(
+            max(
+                0,
+                self.legend_position.findData(settings.legend_position),
+            )
+        )
+        self.legend_position.setEnabled(settings.legend_enabled)
+        self.legend_enabled.toggled.connect(
+            self.legend_position.setEnabled
+        )
         form.addRow("Background", self.background_button)
         form.addRow("Grid color", self.grid_color_button)
         form.addRow("Grid opacity", self.grid_alpha)
@@ -71,6 +92,8 @@ class SceneSettingsDialog(QDialog):
         form.addRow("Fixed spacing", self.grid_spacing)
         form.addRow("Grid plane", self.grid_plane)
         form.addRow("Grid offset", self.grid_offset)
+        form.addRow("Legend", self.legend_enabled)
+        form.addRow("Legend position", self.legend_position)
         layout.addLayout(form)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Cancel | QDialogButtonBox.StandardButton.Apply
@@ -112,4 +135,6 @@ class SceneSettingsDialog(QDialog):
             grid_spacing=None if self.auto_spacing.isChecked() else self.grid_spacing.value(),
             grid_plane=str(self.grid_plane.currentData()),
             grid_offset=self.grid_offset.value(),
+            legend_enabled=self.legend_enabled.isChecked(),
+            legend_position=str(self.legend_position.currentData()),
         )

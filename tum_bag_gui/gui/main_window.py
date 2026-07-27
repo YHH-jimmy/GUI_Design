@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Callable
 import numpy as np
 from PySide6.QtCore import (
     QObject,
+    QRect,
     QRunnable,
     QSettings,
     Qt,
@@ -2067,13 +2068,18 @@ class MainWindow(QMainWindow):
                 run.settings.height,
             )
             if run.settings.show_overlay:
+                overlay_bounds = self._recording_overlay_rect(
+                    image.width(),
+                    image.height(),
+                    self.trajectory_panel.legend_rect_for_image(
+                        image.width(),
+                        image.height(),
+                    ),
+                )
                 painter = QPainter(image)
                 try:
                     painter.fillRect(
-                        12,
-                        12,
-                        max(1, min(image.width() - 24, 430)),
-                        38,
+                        overlay_bounds,
                         QColor(0, 0, 0, 170),
                     )
                     painter.setPen(QColor("#ffffff"))
@@ -2081,8 +2087,8 @@ class MainWindow(QMainWindow):
                         self._playback_times[run.prepared_source_index]
                     )
                     painter.drawText(
-                        22,
-                        37,
+                        overlay_bounds.left() + 10,
+                        overlay_bounds.top() + 25,
                         f"Frame {run.prepared_source_index + 1}  "
                         f"Time {sync_time:.6f} s",
                     )
@@ -2105,6 +2111,58 @@ class MainWindow(QMainWindow):
             f"(encoder queue {run.writer.pending_frames}/{run.writer.queue_frames})"
         )
         self.recording_timer.start(0)
+
+    @staticmethod
+    def _recording_overlay_rect(
+        image_width: int,
+        image_height: int,
+        legend_bounds: QRect,
+    ) -> QRect:
+        margin = 12
+        height = 38
+        width = max(1, min(int(image_width) - margin * 2, 430))
+        candidates = [
+            QRect(margin, margin, width, height),
+        ]
+        if not legend_bounds.isNull():
+            candidates.append(
+                QRect(
+                    margin,
+                    legend_bounds.bottom() + margin,
+                    width,
+                    height,
+                )
+            )
+        candidates.extend(
+            (
+                QRect(
+                    max(margin, int(image_width) - width - margin),
+                    margin,
+                    width,
+                    height,
+                ),
+                QRect(
+                    margin,
+                    max(margin, int(image_height) - height - margin),
+                    width,
+                    height,
+                ),
+                QRect(
+                    max(margin, int(image_width) - width - margin),
+                    max(margin, int(image_height) - height - margin),
+                    width,
+                    height,
+                ),
+            )
+        )
+        canvas = QRect(0, 0, int(image_width), int(image_height))
+        for candidate in candidates:
+            if canvas.contains(candidate) and (
+                legend_bounds.isNull()
+                or not legend_bounds.intersects(candidate)
+            ):
+                return candidate
+        return candidates[0]
 
     def _abort_recording(self, message: str) -> None:
         run = self._recording_run
@@ -2228,6 +2286,8 @@ class MainWindow(QMainWindow):
             scene_grid_spacing=self.trajectory_panel.scene_settings().grid_spacing,
             scene_grid_plane=self.trajectory_panel.scene_settings().grid_plane,
             scene_grid_offset=self.trajectory_panel.scene_settings().grid_offset,
+            legend_enabled=self.trajectory_panel.scene_settings().legend_enabled,
+            legend_position=self.trajectory_panel.scene_settings().legend_position,
         )
 
     def _open_session_dialog(self) -> None:
@@ -2293,6 +2353,8 @@ class MainWindow(QMainWindow):
                 grid_spacing=config.scene_grid_spacing,
                 grid_plane=config.scene_grid_plane,
                 grid_offset=config.scene_grid_offset,
+                legend_enabled=config.legend_enabled,
+                legend_position=config.legend_position,
             )
         )
         quality_index = self.trajectory_panel.map_quality.findData(config.map_quality)

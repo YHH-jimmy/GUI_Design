@@ -25,6 +25,8 @@ def test_session_round_trip(tmp_path):
         scene_grid_spacing=2.0,
         scene_grid_plane="xz",
         scene_grid_offset=1.5,
+        legend_enabled=False,
+        legend_position="bottom-left",
         playback_mode="fps",
         playback_rate=7.5,
         playback_fps=120.0,
@@ -67,6 +69,8 @@ def test_old_session_uses_new_playback_defaults(tmp_path):
     assert loaded.estimation_color == "#55007f"
     assert loaded.corner_color == "#ffaa00"
     assert loaded.surf_color == "#aa0000"
+    assert loaded.legend_enabled
+    assert loaded.legend_position == "top-right"
 
 
 def test_invalid_session_version(tmp_path):

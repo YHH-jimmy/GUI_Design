@@ -64,6 +64,8 @@ class SessionConfig:
     scene_grid_spacing: float | None = None
     scene_grid_plane: str = "xy"
     scene_grid_offset: float = 0.0
+    legend_enabled: bool = True
+    legend_position: str = "top-right"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,6 +130,8 @@ class SessionConfig:
                 "grid_spacing": self.scene_grid_spacing,
                 "grid_plane": self.scene_grid_plane,
                 "grid_offset": self.scene_grid_offset,
+                "legend_enabled": self.legend_enabled,
+                "legend_position": self.legend_position,
             },
         }
 
@@ -203,6 +207,8 @@ class SessionConfig:
             ),
             scene_grid_plane=str(scene.get("grid_plane", "xy")),
             scene_grid_offset=float(scene.get("grid_offset", 0.0)),
+            legend_enabled=bool(scene.get("legend_enabled", True)),
+            legend_position=str(scene.get("legend_position", "top-right")),
         )
         if config.sync_mode not in {"auto", "absolute", "relative"}:
             raise ValueError(f"Invalid synchronization mode: {config.sync_mode}")
@@ -246,6 +252,8 @@ class SessionConfig:
             not 0.0 <= config.scene_grid_alpha <= 1.0
             or config.scene_grid_spacing is not None and config.scene_grid_spacing <= 0.0
             or config.scene_grid_plane not in {"xy", "xz", "yz"}
+            or config.legend_position
+            not in {"top-left", "top-right", "bottom-right", "bottom-left"}
         ):
             raise ValueError("Invalid 3D scene settings")
         if (

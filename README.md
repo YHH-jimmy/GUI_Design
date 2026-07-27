@@ -240,6 +240,11 @@ Alignment 選項：
 
 在 `Free 3D`、`Top` 或 `Third` 的 Point Cloud 畫面按右鍵，可選擇 `Save screenshot...`，將目前視角、Corner/Surf、GT/EST/LIO、格線、背景與使用者外觀設定保存為 PNG。Launcher 的預設位置為專案 `screenshots/`，實際輸出位置仍可在儲存對話框中修改。
 
+3D 顏色圖例預設顯示於右上角，只列出目前有資料且正在顯示的 GT、EST、Corner、
+Surf、LIO 與 Error 圖層。可在 `3D Scene Settings` 或 3D 畫面右鍵選單中關閉圖例，
+並切換左上、右上、右下或左下位置。即時 3D、PNG 截圖與 MP4 錄影共用同一組內容、
+顏色與位置；錄影時間戳遇到左上圖例時會自動避讓，session 也會保存圖例設定。
+
 `Display frame` 可選 `Native` 或 `NED to ENU (Z-up)`。後者只改變顯示座標，
 使用 `x_enu=y_ned`、`y_enu=x_ned`、`z_enu=-z_ned`，並同時套用 GT、EST、
 LIO trajectory、Corner 與 Surf；原始資料、同步及 alignment 結果不會被修改。

@@ -8,7 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 import pyqtgraph as pg
 import pytest
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QRect, QSettings
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication, QFileDialog
 
@@ -354,6 +354,8 @@ def test_3d_scene_settings_update_grid_and_are_retained():
         grid_spacing=2.0,
         grid_plane="xz",
         grid_offset=1.0,
+        legend_enabled=False,
+        legend_position="bottom-left",
     )
     panel.set_scene_settings(settings)
     assert panel.scene_settings() == settings
@@ -361,6 +363,67 @@ def test_3d_scene_settings_update_grid_and_are_retained():
     assert color.redF() == 1.0
     assert color.alphaF() == pytest.approx(0.5, abs=1e-4)
     assert panel.gl_grid.spacing() == [2, 2, 1]
+    assert not panel.legend_overlay.isVisible()
+
+
+def test_3d_legend_only_lists_visible_layers_with_data():
+    application = app()
+    panel = TrajectoryPanel()
+    points = np.array([[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]])
+    panel.set_view("xyz")
+    assert panel.legend_entries() == ()
+
+    panel.set_full_trajectories(points, points + 1.0)
+    panel.set_frame(points, points + 1.0, points[-1], points[-1] + 1.0)
+    panel.set_map_snapshot(points, points, points)
+    assert [entry.label for entry in panel.legend_entries()] == [
+        "GT",
+        "EST",
+        "Corner",
+        "Surf",
+        "LIO",
+        "Error",
+    ]
+
+    panel.show_corner.setChecked(False)
+    assert "Corner" not in {
+        entry.label for entry in panel.legend_entries()
+    }
+    panel.set_color("gt", "#123456")
+    assert panel.legend_entries()[0].color == "#123456"
+    panel.set_view("xy")
+    assert panel.legend_entries() == ()
+
+
+def test_3d_legend_settings_control_overlay_and_capture():
+    application = app()
+    panel = TrajectoryPanel()
+    points = np.array([[0.0, 0.0, 0.0]])
+    panel.set_view("xyz")
+    panel.set_full_trajectories(points, None)
+    panel.resize(320, 240)
+    panel.show()
+    application.processEvents()
+
+    panel.set_legend(True, "top-left")
+    assert panel.legend_overlay.isVisible()
+    assert panel.scene_settings().legend_position == "top-left"
+    image = QImage(320, 240, QImage.Format.Format_RGBA8888)
+    image.fill(QColor("#ffffff"))
+    panel._paint_legend_on_image(image)
+    assert QColor(image.pixel(15, 15)) != QColor("#ffffff")
+
+    panel.set_legend(False, "bottom-right")
+    assert not panel.legend_overlay.isVisible()
+    assert panel.legend_entries() == ()
+    panel.close()
+
+
+def test_recording_timestamp_overlay_avoids_legend():
+    legend = QRect(12, 12, 120, 120)
+    overlay = MainWindow._recording_overlay_rect(640, 480, legend)
+    assert not overlay.intersects(legend)
+    assert QRect(0, 0, 640, 480).contains(overlay)
 
 
 def test_image_panel_accepts_bgr_frame():
